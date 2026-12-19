@@ -1,0 +1,99 @@
+# Naga Control
+
+Configure one paired Razer Naga V3 Pro on Windows over Bluetooth LE
+(`068E:00E9`). Naga Control is an independent project. It works without
+Synapse, a receiver, a cable or administrator privileges.
+
+## Build and run
+
+Install stable [Rust for Windows](https://rustup.rs/) with the MSVC toolchain,
+Visual Studio C++ Build Tools and a Windows SDK. Pair the mouse in Windows,
+select Bluetooth mode and wake it. From the repository root, run in PowerShell
+
+```powershell
+cargo build --locked --release
+.\target\release\naga-control.exe
+```
+
+Run one instance at a time. Close other mouse configuration tools before
+connecting. If the mouse is asleep, wake it and select **Refresh**.
+**Refresh discards unsaved edits.** The app refreshes automatically once a
+minute when there are no pending edits.
+
+## Change settings
+
+- **Sensitivity** displays up to five stages. Drag a slider or enter 100 to
+  50,000 DPI. **Active** marks the current stage. **Next** marks the stage
+  that will become active when you select **Apply DPI**. Mint numbers show
+  edits. For independent X and Y values, open **Advanced** and clear **Link**.
+  Applying saves all edited stages together.
+- **Lighting** lets you select the wheel, logo or side panel in the top view.
+  The preview stays local until you select **Apply lighting**. A dot marks
+  each edited zone. Apply saves the selected zone. Some effects affect all
+  zones. The mouse stores brightness, but effects can reset after sleep or
+  power loss. After a verified change, the app saves a five-byte preset per
+  mouse and zone under `%LOCALAPPDATA%\NagaControl`. Select **Load saved**
+  to preview it, then **Apply lighting** to restore it. Connecting never
+  replays presets.
+- **Buttons** maps the top buttons, middle click and side plates. The quick
+  preset immediately assigns Forward and Back to the two DPI buttons.
+  **Restore DPI Up / Down** immediately restores their factory actions.
+  Individual changes require **Apply mapping**. The app checks both stored
+  and live mappings before and after writing. Hover over **Live only** to
+  see a different stored action. **Undo last change** restores both previous
+  values for the last individual remap in this session.
+- **Performance** shows Bluetooth configuration times. These timings do not
+  measure pointer latency or polling rate. **Copy trace** copies the last
+  operation to the clipboard.
+
+If a write fails, refresh and check the mouse before retrying. A disconnect
+can leave a preset partially applied. There is no automatic retry or rollback.
+
+The layout follows Windows display scaling. Use Ctrl with plus or minus to
+zoom and Ctrl+0 to reset.
+
+## Verification
+
+The required GitHub Actions job **Windows Rust checks** runs on a standard
+Windows runner without a mouse. Run the same checks locally with
+
+```powershell
+cargo +stable fmt --check
+cargo +stable clippy --locked --release --all-targets -- -D warnings
+cargo +stable test --locked --release
+cargo +stable build --locked --release
+```
+
+Tests cover simulated BLE exchanges, stale settings, write verification,
+connection failures and headless UI interactions. Third-party reviews are
+optional and manual.
+
+For an optional read-only hardware check, close the app and run
+`.\target\release\naga-control.exe --trace`. This replaces `naga-trace.txt`
+in the current directory. Review traces and screenshots for personal data
+before sharing.
+
+Windows hardware checks confirmed DPI, lighting and button reads. One
+physical power cycle preserved the selected stage and its DPI values.
+Stored button writes and failure handling have only been tested in simulation
+in this project. A successful readback alone cannot prove persistence.
+
+## Credits and licensing
+
+Copyright (c) 2026 machillef. The original project code is available under
+the [MIT License](LICENSE). This license does not grant rights to third-party
+trademarks or replace third-party licenses.
+
+The Bluetooth implementation uses [OpenSnek's protocol documentation](https://github.com/gh123man/OpenSnek/blob/main/docs/protocol/BLE_PROTOCOL.md)
+and [Naga V3 Pro hardware captures](https://github.com/gh123man/OpenSnek/tree/main/captures/ble/2026-10-18-naga-v3-pro/follow-up)
+as references. [OpenSnek](https://github.com/gh123man/OpenSnek/blob/main/LICENSE)
+is licensed under Apache-2.0.
+
+The bundled [Inter](assets/Inter-OFL.txt) and [JetBrains Mono](assets/JetBrainsMono-OFL.txt)
+fonts retain their respective copyrights and SIL Open Font License 1.1 terms.
+Include both font notices when distributing builds. Rust dependencies retain
+their own licenses.
+
+The mouse illustrations were generated with Nano Banana and show approximate
+control locations. Razer and Naga are trademarks of their respective owners.
+This project is neither affiliated with nor endorsed by Razer.
