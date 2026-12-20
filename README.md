@@ -31,10 +31,13 @@ minute when there are no pending edits.
   The preview stays local until you select **Apply lighting**. A dot marks
   each edited zone. Apply saves the selected zone. Some effects affect all
   zones. The mouse stores brightness, but effects can reset after sleep or
-  power loss. After a verified change, the app saves a five-byte preset per
+  power loss. After a verified change, the app saves a versioned preset per
   mouse and zone under `%LOCALAPPDATA%\NagaControl`. Select **Load saved**
   to preview it, then **Apply lighting** to restore it. Connecting never
-  replays presets.
+  replays presets. Wave presets retain direction and speed. Older five-byte
+  files load with the original defaults. If local saving fails, use **Retry save**
+  in that zone before closing the app. It saves the last verified effect to
+  disk without sending another Bluetooth command.
 - **Buttons** maps the top buttons, middle click and side plates. The quick
   preset immediately assigns Forward and Back to the two DPI buttons.
   **Restore DPI Up / Down** immediately restores their factory actions.
@@ -68,9 +71,21 @@ Tests cover simulated BLE exchanges, stale settings, write verification,
 connection failures and headless UI interactions. Third-party reviews are
 optional and manual.
 
-For an optional read-only hardware check, close the app and run
-`.\target\release\naga-control.exe --trace`. This replaces `naga-trace.txt`
-in the current directory. Review traces and screenshots for personal data
+For a read-only hardware check, close the app and wait for the Windows
+executable to finish in PowerShell. Run from the repository root.
+
+```powershell
+$trace = Start-Process -FilePath .\target\release\naga-control.exe -ArgumentList '--trace' -Wait -PassThru
+if ($trace.ExitCode -notin 0, 1) { throw "No fresh trace. Exit code $($trace.ExitCode)" }
+Get-Content -LiteralPath .\naga-trace.txt
+```
+
+Exit code 0 means the reads succeeded. Code 1 means a read failed and the
+log contains diagnostics. Code 2 means writing the log failed and an older
+file may still exist. Each Bluetooth job has a 15-second deadline. After a
+write timeout the outcome is unknown. Refresh before making another change.
+
+Review traces and screenshots for personal data
 before sharing.
 
 Windows hardware checks confirmed DPI, lighting and button reads. One

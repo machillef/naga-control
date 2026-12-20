@@ -1069,6 +1069,7 @@ dependencies = [
  "eframe",
  "image",
  "windows",
+ "windows-future",
  "winresource",
 ]
 

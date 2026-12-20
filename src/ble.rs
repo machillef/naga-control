@@ -29,7 +29,32 @@ fn check(status: GattCommunicationStatus) -> Result<()> {
     }
     Ok(())
 }
+fn remaining(end: Instant) -> Result<Duration> {
+    end.checked_duration_since(Instant::now())
+        .ok_or_else(|| mpsc::RecvTimeoutError::Timeout.into())
+}
+
+fn wait_for<T: windows::core::RuntimeType + Send + 'static>(
+    end: Instant,
+    start: impl FnOnce() -> windows::core::Result<windows_future::IAsyncOperation<T>>,
+) -> Result<T> {
+    remaining(end)?;
+    let op = start()?;
+    let (tx, rx) = mpsc::channel();
+    op.when(move |result| {
+        let _ = tx.send(result);
+    })?;
+    match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        Ok(result) => Ok(result?),
+        Err(e) => {
+            let _ = op.Cancel();
+            Err(e.into())
+        }
+    }
+}
+
 fn exchange(
+    end: Instant,
     tx: &GattCharacteristic,
     rx: &mpsc::Receiver<Vec<u8>>,
     key: [u8; 4],
@@ -37,7 +62,9 @@ fn exchange(
 ) -> Result<Vec<u8>> {
     static ID: AtomicU8 = AtomicU8::new(48);
     let id = ID.fetch_add(1, Ordering::Relaxed);
-    while rx.try_recv().is_ok() {}
+    while rx.try_recv().is_ok() {
+        remaining(end)?;
+    }
     let header = [
         id,
         payload.len() as u8,
@@ -51,16 +78,14 @@ fn exchange(
     for part in std::iter::once(header.as_slice()).chain(payload.chunks(20)) {
         let w = DataWriter::new()?;
         w.WriteBytes(part)?;
-        check(
-            tx.WriteValueWithOptionAsync(&w.DetachBuffer()?, GattWriteOption::WriteWithResponse)?
-                .join()?,
-        )?;
+        check(wait_for(end, || {
+            tx.WriteValueWithOptionAsync(&w.DetachBuffer()?, GattWriteOption::WriteWithResponse)
+        })?)?;
     }
-    receive(rx, id)
+    receive(rx, id, end.min(Instant::now() + Duration::from_secs(3)))
 }
-fn receive(rx: &mpsc::Receiver<Vec<u8>>, id: u8) -> Result<Vec<u8>> {
-    let end = Instant::now() + Duration::from_secs(3);
-    let next = || rx.recv_timeout(end.saturating_duration_since(Instant::now()));
+fn receive(rx: &mpsc::Receiver<Vec<u8>>, id: u8, end: Instant) -> Result<Vec<u8>> {
+    let next = || -> Result<_> { Ok(rx.recv_timeout(remaining(end)?)?) };
     let len = loop {
         let h = next()?;
         if !matches!(h.len(), 8 | 20) || h[0] != id {
@@ -93,27 +118,26 @@ impl Drop for Session {
     }
 }
 impl Session {
-    fn connect() -> Result<Self> {
+    fn connect(end: Instant) -> Result<Self> {
         let filter = BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)?;
-        let mut paired = DeviceInformation::FindAllAsyncAqsFilter(&filter)?
-            .join()?
+        let mut paired = wait_for(end, || DeviceInformation::FindAllAsyncAqsFilter(&filter))?
             .into_iter()
             .filter(|d| d.Name().is_ok_and(|s| s == "Naga V3 Pro"));
         let info = paired.next().ok_or("Pair Naga V3 Pro first")?;
         if paired.next().is_some() {
             return Err("Multiple paired Naga mice".into());
         }
-        let mouse = BluetoothLEDevice::FromIdAsync(&info.Id()?)?.join()?;
+        let mouse = wait_for(end, || BluetoothLEDevice::FromIdAsync(&info.Id()?))?;
         let vendor = 0x52401523_f97c_7f90_0e7f_6c6f4e36db1c;
-        let services = mouse
-            .GetGattServicesForUuidAsync(GUID::from_u128(vendor))?
-            .join()?;
+        let services = wait_for(end, || {
+            mouse.GetGattServicesForUuidAsync(GUID::from_u128(vendor))
+        })?;
         check(services.Status()?)?;
         let service = services.Services()?.GetAt(0)?;
         let get = |id| -> Result<GattCharacteristic> {
-            let chars = service
-                .GetCharacteristicsForUuidAsync(GUID::from_u128(id))?
-                .join()?;
+            let chars = wait_for(end, || {
+                service.GetCharacteristicsForUuidAsync(GUID::from_u128(id))
+            })?;
             check(chars.Status()?)?;
             Ok(chars.Characteristics()?.GetAt(0)?)
         };
@@ -138,13 +162,12 @@ impl Session {
             token,
             cached: None,
         };
-        check(
+        check(wait_for(end, || {
             link.notify
                 .WriteClientCharacteristicConfigurationDescriptorAsync(
                     GattClientCharacteristicConfigurationDescriptorValue::Notify,
-                )?
-                .join()?,
-        )?;
+                )
+        })?)?;
         Ok(link)
     }
     pub fn run(
@@ -152,17 +175,28 @@ impl Session {
         job: Job,
         trace: &mut Vec<(String, f64)>,
     ) -> Result<State> {
+        let end = Instant::now() + Duration::from_secs(15);
+        if session.is_none() && job.edit.is_some() {
+            return Err("Refresh before changing settings.".into());
+        }
         if session.is_none() {
             let start = Instant::now();
-            let connection = Self::connect();
+            let connection = Self::connect(end);
             trace.push(("Connect".into(), start.elapsed().as_secs_f64() * 1000.));
             *session = Some(connection?);
         }
         let link = session.as_mut().unwrap();
         let address = link.mouse.BluetoothAddress()?;
+        if let Some(Edit::Button(expected, ..)) = job.edit
+            && address != expected
+        {
+            return Err("Mouse changed. Refresh first.".into());
+        }
+        let mut writing = false;
         let mut result = process(job, link.cached, |key, body| {
+            writing |= !body.is_empty();
             let t = Instant::now();
-            let result = exchange(&link.tx, &link.rx, key, body);
+            let result = exchange(end, &link.tx, &link.rx, key, body);
             trace.push((
                 match key {
                     [5, 129, ..] => "Battery".into(),
@@ -195,7 +229,17 @@ impl Session {
                 state.address = address;
                 link.cached = Some(*state)
             }
-            Err(_) => *session = None,
+            Err(e) => {
+                *session = None;
+                if writing
+                    && e.downcast_ref::<mpsc::RecvTimeoutError>()
+                        == Some(&mpsc::RecvTimeoutError::Timeout)
+                {
+                    return Err(
+                        "Bluetooth timeout. Write outcome unknown. Refresh before retrying.".into(),
+                    );
+                }
+            }
         }
         result
     }
@@ -222,7 +266,7 @@ pub enum Edit {
     Select,
     Pair([Binding; 2], [[u8; 7]; 2]),
     Rgb(usize, Light, Light),
-    Button(Binding, Binding),
+    Button(u64, Binding, Binding),
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Job {
@@ -230,10 +274,19 @@ pub struct Job {
     pub edit: Option<Edit>,
 }
 impl Light {
-    pub fn from_preset([mode, brightness, r, g, b]: [u8; 5]) -> Option<Self> {
+    pub fn preset(self) -> [u8; 8] {
+        let [mode, direction, speed, _, r, g, b, ..] = self.effect;
+        [1, mode, self.brightness, r, g, b, direction, speed]
+    }
+    pub fn from_preset(data: &[u8]) -> Option<Self> {
+        let (mode, brightness, r, g, b, direction, speed) = match *data {
+            [m, level, r, g, b] => (m, level, r, g, b, 1, 40),
+            [1, m, level, r, g, b, dir, speed] => (m, level, r, g, b, dir, speed),
+            _ => return None,
+        };
         let effect = match mode {
             1 => [1, 0, 0, 1, r, g, b, 0, 0, 0],
-            4 => [4, 1, 40, 0, 0, 0, 0, 0, 0, 0],
+            4 if matches!(direction, 1 | 2) => [4, direction, speed, 0, 0, 0, 0, 0, 0, 0],
             0 | 3 => [mode, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             _ => return None,
         };
@@ -393,7 +446,7 @@ fn process(
                 }
             }
         }
-        Some(Edit::Button(old, new)) => {
+        Some(Edit::Button(_, old, new)) => {
             if binding(&mut send, slot)? != old {
                 return Err("Binding changed. Refresh first.".into());
             }
@@ -406,8 +459,8 @@ fn process(
             }
             let new = new.map(Binding::both);
             for i in 0..2 {
-                if write_button(&mut send, 11 + i as u8, old[i], new[i]).is_err() {
-                    return Err("Preset incomplete. Check both buttons after refresh.".into());
+                if let Err(e) = write_button(&mut send, 11 + i as u8, old[i], new[i]) {
+                    return Err(format!("Preset incomplete. Write outcome unknown. Check both buttons after refresh. {e}").into());
                 }
             }
             s.top = new;
@@ -598,17 +651,17 @@ mod integration {
         for (_, target) in crate::ACTIONS {
             let target = Binding::both(target);
             assert_eq!(
-                emulate(Some(Edit::Button(s.binding, target)), false)
+                emulate(Some(Edit::Button(0, s.binding, target)), false)
                     .unwrap()
                     .binding,
                 target
             );
         }
         let new = Binding::both([2, 2, 1, 4, 0, 0, 0]);
-        let edit = Some(Edit::Button(s.binding, new));
+        let edit = Some(Edit::Button(0, s.binding, new));
         assert_eq!(emulate(edit, false).unwrap().binding, new);
         assert!(emulate(edit, true).is_err());
-        assert!(emulate(Some(Edit::Button(new, s.binding)), false).is_err());
+        assert!(emulate(Some(Edit::Button(0, new, s.binding)), false).is_err());
         let rgb = Light {
             effect: [1, 0, 0, 1, 10, 20, 30, 0, 0, 0],
             brightness: 150,
@@ -710,8 +763,11 @@ mod integration {
             stored: crate::NAV[0],
             ..s.binding
         };
-        let err =
-            emulate(Some(Edit::Button(old, Binding::both(crate::NAV[1]))), false).unwrap_err();
+        let err = emulate(
+            Some(Edit::Button(0, old, Binding::both(crate::NAV[1]))),
+            false,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("Binding changed"));
     }
     #[test]
@@ -739,7 +795,7 @@ mod integration {
             tx.send(h).unwrap();
             tx.send(vec![3; 20]).unwrap();
             tx.send(vec![5; 20]).unwrap();
-            let out = receive(&rx, 44).unwrap();
+            let out = receive(&rx, 44, Instant::now() + Duration::from_secs(1)).unwrap();
             assert_eq!(out.len(), 23);
             assert_eq!(&out[20..], &[5; 3]);
         }
@@ -767,6 +823,84 @@ mod integration {
         crate::style(&ctx);
         let _ = ctx.run(Default::default(), |ctx| app.draw(ctx));
         assert!(app.pending.is_none() && app.worker.is_none());
+    }
+    #[test]
+    fn deadline_bounds_winrt_and_queued_notifications() {
+        use windows_future::IAsyncOperation;
+        let (release, blocked) = mpsc::channel();
+        let op = IAsyncOperation::<u32>::spawn(move || {
+            let _ = blocked.recv_timeout(Duration::from_secs(5));
+            Ok(42)
+        });
+        let end = Instant::now() + Duration::from_millis(50);
+        assert!(wait_for(end, || Ok(op)).is_err());
+        let _ = release.send(());
+        assert!(wait_for::<u32>(end, || panic!("started after deadline")).is_err());
+        let (tx, rx) = mpsc::channel();
+        tx.send(vec![1, 0, 0, 0, 0, 0, 0, 2]).unwrap();
+        assert!(receive(&rx, 1, end).is_err());
+        assert_eq!(
+            wait_for(Instant::now() + Duration::from_secs(1), || Ok(
+                IAsyncOperation::ready(Ok(42u32))
+            ))
+            .unwrap(),
+            42
+        );
+    }
+
+    #[test]
+    fn wave_presets_keep_verified_parameters_and_load_legacy_files() {
+        let mut wave = Light::from_preset(&[4, 77, 0, 0, 0]).unwrap();
+        assert_eq!(&wave.effect[..3], &[4, 1, 40]);
+        wave.effect[1..3].copy_from_slice(&[2, 60]);
+        assert_eq!(Light::from_preset(&wave.preset()), Some(wave));
+        assert!(Light::from_preset(&[2, 4, 77, 0, 0, 0, 2, 60]).is_none());
+        assert!(Light::from_preset(&[1, 4, 77, 0, 0, 0, 3, 60]).is_none());
+    }
+
+    #[test]
+    fn undo_follows_the_mouse_and_only_changed_slots_lose_it() {
+        use eframe::egui::*;
+        let mut app = crate::App {
+            tab: 2,
+            slot: 64,
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        crate::style(&ctx);
+        let mut s = emulate(None, false).unwrap();
+        let report = |state, slot, edit| crate::Report {
+            job: Job { slot, edit },
+            state: Ok(state),
+            steps: vec![],
+            ms: 0.,
+        };
+        let visible = |app: &mut crate::App| {
+            ctx.run(Default::default(), |ctx| app.draw(ctx))
+            .shapes.iter().any(|item| matches!(&item.shape,Shape::Text(t) if t.galley.text()=="Undo last change"))
+        };
+        let old = s.binding;
+        s.binding = Binding::both(crate::NAV[0]);
+        app.accept(report(s, 64, Some(Edit::Button(s.address, old, s.binding))));
+        let before = s.top;
+        s.top = crate::NAV.map(Binding::both);
+        app.accept(report(s, 64, Some(Edit::Pair(before, crate::NAV))));
+        assert!(visible(&mut app));
+        s.address = 1;
+        app.accept(report(s, 64, None));
+        assert!(!visible(&mut app));
+        s.address = 0;
+        app.accept(report(s, 64, None));
+        assert!(visible(&mut app));
+        app.slot = 11;
+        app.accept(report(s, 11, Some(Edit::Button(s.address, old, s.binding))));
+        let before = s.top;
+        s.top[1] = Binding::both(crate::ORIGINAL[1]);
+        app.accept(report(s, 11, Some(Edit::Pair(before, crate::ORIGINAL))));
+        assert!(visible(&mut app));
+        s.top[0] = old;
+        app.accept(report(s, 11, Some(Edit::Pair(before, crate::ORIGINAL))));
+        assert!(app.undo.is_none());
     }
     #[test]
     fn custom_binding_and_drafts() {

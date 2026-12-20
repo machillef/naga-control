@@ -161,12 +161,12 @@ fn preset_path(address: u64, zone: usize) -> std::io::Result<std::path::PathBuf>
 fn save_preset(address: u64, zone: usize, light: Light) -> std::io::Result<()> {
     let path = preset_path(address, zone)?;
     std::fs::create_dir_all(path.parent().unwrap())?;
-    let [mode, _, _, _, r, g, b, ..] = light.effect;
-    if !matches!(mode, 0 | 1 | 3 | 4) {
+    let data = light.preset();
+    if Light::from_preset(&data).is_none() {
         return Err(std::io::Error::other("Unsupported effect"));
     }
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&temp, [mode, light.brightness, r, g, b])?;
+    std::fs::write(&temp, data)?;
     std::fs::rename(temp, path)
 }
 struct Report {
@@ -205,11 +205,12 @@ struct App {
     advanced_dpi: bool,
     linked: [bool; 5],
     drafts: [Light; 3],
+    unsaved: [Option<(u64, Light)>; 3],
     colors: [[u8; 3]; 3],
     mapping: usize,
     key: u8,
     mods: [bool; 3],
-    undo: Option<(u8, Binding, Binding)>,
+    undo: Option<(u64, u8, Binding, Binding)>,
     message: String,
     mapping_dirty: bool,
 }
@@ -238,6 +239,7 @@ impl Default for App {
             key: 4,
             mods: [false; 3],
             undo: None,
+            unsaved: [None; 3],
             message: String::new(),
             mapping_dirty: false,
         }
@@ -332,10 +334,14 @@ impl App {
                     });
                     self.mapping_dirty = false;
                 }
-                if let Some(Edit::Button(old, new)) = edit {
-                    self.undo = Some((r.job.slot, old, new))
+                if let Some(Edit::Button(_, old, new)) = edit {
+                    self.undo = Some((s.address, r.job.slot, old, new))
                 }
-                if matches!(edit, Some(Edit::Pair(..))) {
+                if let Some(Edit::Pair(before, _)) = edit
+                    && let Some((address, slot @ (11 | 12), ..)) = self.undo
+                    && address == s.address
+                    && before[(slot - 11) as usize] != s.top[(slot - 11) as usize]
+                {
                     self.undo = None
                 }
                 self.message = if matches!(edit, None | Some(Edit::Select)) {
@@ -344,16 +350,25 @@ impl App {
                     "Verified on the mouse"
                 }
                 .into();
-                if let Some(Edit::Rgb(zone, _, light)) = edit {
-                    self.message = match save_preset(s.address, zone, light) {
-                        Ok(()) => "Lighting verified · Preset saved on this PC".into(),
-                        Err(e) => format!("Lighting applied, but local save failed: {e}"),
-                    };
+                if let Some(Edit::Rgb(zone, ..)) = edit {
+                    self.save_verified(s.address, zone, s.lights[zone]);
                 }
             }
             Err(e) => self.message = format!("{e}  ·  Refresh to check settings."),
         }
         self.last = Some(r);
+    }
+    fn save_verified(&mut self, address: u64, zone: usize, light: Light) {
+        match save_preset(address, zone, light) {
+            Ok(()) => {
+                self.unsaved[zone] = None;
+                self.message = "Verified preset saved on this PC".into();
+            }
+            Err(e) => {
+                self.unsaved[zone] = Some((address, light));
+                self.message = format!("Lighting applied, but local save failed: {e}");
+            }
+        }
     }
     fn dpi_axes(&self, i: usize) -> [u16; 2] {
         self.dpi[i]
@@ -554,7 +569,7 @@ impl App {
             for (m, n) in [(1, "Static"), (3, "Spectrum"), (4, "Wave"), (0, "Off")] {
                 if ui.selectable_label(d.effect[0] == m, n).clicked() && d.effect[0] != m {
                     let [r, g, b] = self.colors[i];
-                    *d = Light::from_preset([m, d.brightness, r, g, b]).unwrap();
+                    *d = Light::from_preset(&[m, d.brightness, r, g, b]).unwrap();
                 }
             }
         });
@@ -660,7 +675,19 @@ impl App {
             {
                 self.request(ui.ctx(), Some(Edit::Rgb(i, s.lights[i], next)))
             }
-            if ui
+            if let Some((address, light)) =
+                self.unsaved[i].filter(|(address, _)| *address == s.address)
+            {
+                if ui
+                    .button("Retry save")
+                    .on_hover_text(
+                        "Save the last verified effect on this PC without writing to the mouse.",
+                    )
+                    .clicked()
+                {
+                    self.save_verified(address, i, light);
+                }
+            } else if ui
                 .add_enabled(next == s.lights[i], Button::new("Load saved"))
                 .on_hover_text("Preview this zone’s last preset from this PC.")
                 .clicked()
@@ -668,7 +695,7 @@ impl App {
                 let saved = preset_path(s.address, i)
                     .and_then(std::fs::read)
                     .ok()
-                    .and_then(|data| data.try_into().ok())
+                    .as_deref()
                     .and_then(Light::from_preset);
                 if let Some(light) = saved {
                     let light = if light.equivalent(&s.lights[i]) {
@@ -849,17 +876,18 @@ impl App {
                 .add_enabled_ui(ready, |ui| action(ui, "Apply mapping"))
                 .inner
             {
-                self.request(ui.ctx(), Some(Edit::Button(s.binding, new)))
+                self.request(ui.ctx(), Some(Edit::Button(s.address, s.binding, new)))
             }
             if self.mapping_dirty && ui.button("Discard").clicked() {
                 self.request(ui.ctx(), Some(Edit::Select))
             }
-            if let Some((id, old, applied)) = self.undo
+            if let Some((address, id, old, applied)) = self.undo
+                && address == s.address
                 && s.binding == applied
                 && id == slot
                 && ui.button("Undo last change").clicked()
             {
-                self.request(ui.ctx(), Some(Edit::Button(s.binding, old)))
+                self.request(ui.ctx(), Some(Edit::Button(s.address, s.binding, old)))
             }
         });
     }
