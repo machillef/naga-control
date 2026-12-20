@@ -2,6 +2,7 @@
 name = "naga-control"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "Independent Bluetooth LE controls for the Razer Naga V3 Pro on Windows"
 license = "MIT"
 publish = false

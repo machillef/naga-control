@@ -101,7 +101,7 @@ fn describe(b: [u8; 7]) -> String {
         return name.to_string();
     }
     match b {
-        [2, 1 | 2, m, k, ..] => format!(
+        [2, 1 | 2, m @ 0..=7, k @ 4..=69, 0, 0, 0] => format!(
             "{}{}{}{}",
             if m & 1 != 0 { "Ctrl + " } else { "" },
             if m & 2 != 0 { "Shift + " } else { "" },
@@ -163,8 +163,11 @@ fn save_preset(address: u64, zone: usize, light: Light) -> std::io::Result<()> {
     std::fs::create_dir_all(path.parent().unwrap())?;
     let data = light.preset();
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&temp, data)?;
-    std::fs::rename(temp, path)
+    std::fs::write(&temp, data)
+        .and_then(|()| std::fs::rename(&temp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&temp);
+        })
 }
 struct Report {
     job: Job,
@@ -175,7 +178,13 @@ struct Report {
 fn execute(session: &mut Option<ble::Session>, job: Job) -> Report {
     let now = Instant::now();
     let mut steps = vec![];
-    let state = ble::Session::run(session, job, &mut steps).map_err(|e| e.to_string());
+    let state = ble::Session::run(session, job, &mut steps).map_err(|e| {
+        if e.downcast_ref::<mpsc::RecvTimeoutError>() == Some(&mpsc::RecvTimeoutError::Timeout) {
+            "Bluetooth timed out. Wake the mouse and try again.".into()
+        } else {
+            e.to_string()
+        }
+    });
     Report {
         job,
         state,
@@ -186,6 +195,7 @@ fn execute(session: &mut Option<ble::Session>, job: Job) -> Report {
 type Request = (Job, mpsc::Sender<Report>, Context);
 const NAV: [[u8; 7]; 2] = [ACTIONS[1].1, ACTIONS[0].1];
 const ORIGINAL: [[u8; 7]; 2] = [ACTIONS[2].1, ACTIONS[3].1];
+const CONFLICT: &str = "Mouse or settings changed. Drafts held. Refresh to discard them.";
 struct App {
     worker: Option<mpsc::Sender<Request>>,
 
@@ -278,8 +288,31 @@ impl App {
             self.worker = None
         }
     }
+    fn reset_mapping(&mut self, live: [u8; 7]) {
+        self.mapping = ACTIONS
+            .iter()
+            .position(|(_, raw)| *raw == live)
+            .unwrap_or_else(|| match live {
+                [2, 1 | 2, 0..=7, 4..=69, 0, 0, 0] => ACTIONS.len(),
+                _ => ACTIONS.len() + 1,
+            });
+        self.key = if self.mapping == ACTIONS.len() {
+            live[3]
+        } else {
+            4
+        };
+        self.mods =
+            std::array::from_fn(|i| self.mapping == ACTIONS.len() && live[2] & (1 << i) != 0);
+        self.mapping_dirty = false;
+    }
     fn dirty(&self, s: State) -> bool {
-        self.mapping_dirty || self.drafts != s.lights || self.dpi_dirty(s)
+        self.mapping_dirty
+            || self
+                .drafts
+                .iter()
+                .zip(&s.lights)
+                .any(|(d, l)| !d.equivalent(l))
+            || self.dpi_dirty(s)
     }
     fn dpi_dirty(&self, s: State) -> bool {
         s.table.is_some_and(|t| {
@@ -297,11 +330,11 @@ impl App {
                 || (self.dpi_dirty(old) && old.table != fresh.table)
                 || (self.mapping_dirty && old.binding != fresh.binding)
                 || (0..3).any(|i| {
-                    self.drafts[i] != old.lights[i] && !old.lights[i].equivalent(&fresh.lights[i])
+                    !self.drafts[i].equivalent(&old.lights[i])
+                        && !old.lights[i].equivalent(&fresh.lights[i])
                 }))
         {
-            r.state =
-                Err("Mouse or settings changed. Drafts held. Refresh to discard them.".into());
+            r.state = Err(CONFLICT.into());
         }
         match &r.state {
             Ok(s) => {
@@ -320,7 +353,7 @@ impl App {
                     if matches!(edit,Some(Edit::Rgb(zone,..)) if zone==i)
                         || self
                             .baseline
-                            .is_none_or(|old| old.lights[i] == self.drafts[i])
+                            .is_none_or(|old| self.drafts[i].equivalent(&old.lights[i]))
                     {
                         self.drafts[i] = *l;
                         if l.effect[0] == 1 {
@@ -331,22 +364,7 @@ impl App {
                 if !matches!(edit, Some(Edit::Dpi(..) | Edit::Rgb(..)))
                     && !(recovery.is_some() && self.mapping_dirty)
                 {
-                    self.mapping = ACTIONS
-                        .iter()
-                        .position(|(_, raw)| *raw == s.binding.live)
-                        .unwrap_or_else(|| match s.binding.live {
-                            [2, 1 | 2, 0..=7, 4..=69, 0, 0, 0] => ACTIONS.len(),
-                            _ => ACTIONS.len() + 1,
-                        });
-                    self.key = if self.mapping == ACTIONS.len() {
-                        s.binding.live[3]
-                    } else {
-                        4
-                    };
-                    self.mods = std::array::from_fn(|i| {
-                        self.mapping == ACTIONS.len() && s.binding.live[2] & (1 << i) != 0
-                    });
-                    self.mapping_dirty = false;
+                    self.reset_mapping(s.binding.live);
                 }
                 if let Some(Edit::Button(_, old, new)) = edit {
                     self.undo = Some((s.address, r.job.slot, old, new))
@@ -357,6 +375,15 @@ impl App {
                     && before[(slot - 11) as usize] != s.top[(slot - 11) as usize]
                 {
                     self.undo = None
+                }
+                if let Some(Edit::Rgb(zone, ..)) = edit
+                    && let Some(old) = self.baseline
+                {
+                    for (i, light) in s.lights.iter().enumerate() {
+                        if i != zone && !light.equivalent(&old.lights[i]) {
+                            self.unsaved.remove(&(s.address, i));
+                        }
+                    }
                 }
                 self.baseline = Some(*s);
                 self.message = if matches!(edit, None | Some(Edit::Select)) {
@@ -573,7 +600,7 @@ impl App {
                 let mut label = text::LayoutJob::default();
                 let font = TextStyle::Button.resolve(ui.style());
                 label.append(z, 0., TextFormat::simple(font.clone(), TEXT));
-                let dot = if self.drafts[i] != s.lights[i] {
+                let dot = if !self.drafts[i].equivalent(&s.lights[i]) {
                     MINT
                 } else {
                     Color32::TRANSPARENT
@@ -690,7 +717,9 @@ impl App {
         let next = *d;
         ui.horizontal(|ui| {
             if ui
-                .add_enabled_ui(next != s.lights[i], |ui| action(ui, "Apply lighting"))
+                .add_enabled_ui(!next.equivalent(&s.lights[i]), |ui| {
+                    action(ui, "Apply lighting")
+                })
                 .inner
             {
                 self.request(ui.ctx(), Some(Edit::Rgb(i, s.lights[i], next)))
@@ -706,7 +735,7 @@ impl App {
                     self.save_verified(s.address, i, light);
                 }
             } else if ui
-                .add_enabled(next == s.lights[i], Button::new("Load saved"))
+                .add_enabled(next.equivalent(&s.lights[i]), Button::new("Load saved"))
                 .on_hover_text("Preview this zone’s last preset from this PC.")
                 .clicked()
             {
@@ -716,16 +745,11 @@ impl App {
                     .as_deref()
                     .and_then(Light::from_preset);
                 if let Some(light) = saved {
-                    let light = if light.equivalent(&s.lights[i]) {
-                        s.lights[i]
-                    } else {
-                        light
-                    };
                     self.drafts[i] = light;
                     if light.effect[0] == 1 {
                         self.colors[i].copy_from_slice(&light.effect[4..7]);
                     }
-                    self.message = if light == s.lights[i] {
+                    self.message = if light.equivalent(&s.lights[i]) {
                         "Saved preset already active"
                     } else {
                         "Preset loaded · Apply lighting to restore it"
@@ -739,7 +763,7 @@ impl App {
                 .drafts
                 .iter()
                 .zip(s.lights)
-                .filter(|(draft, live)| **draft != *live)
+                .filter(|(draft, live)| !draft.equivalent(live))
                 .count();
             if count > 0 {
                 ui.colored_label(
@@ -825,8 +849,7 @@ impl App {
                         .chain(["Keyboard shortcut"])
                         .enumerate()
                     {
-                        self.mapping_dirty |=
-                            ui.selectable_value(&mut self.mapping, i, label).changed();
+                        ui.selectable_value(&mut self.mapping, i, label);
                     }
                 });
         });
@@ -840,7 +863,6 @@ impl App {
                         .clicked()
                     {
                         self.mods[i] = !self.mods[i];
-                        self.mapping_dirty = true;
                     }
                 }
                 ComboBox::from_id_salt("key")
@@ -848,9 +870,7 @@ impl App {
                     .selected_text(key_name(self.key))
                     .show_ui(ui, |ui| {
                         for (i, name) in KEYS.iter().enumerate() {
-                            self.mapping_dirty |= ui
-                                .selectable_value(&mut self.key, i as u8 + 4, *name)
-                                .changed();
+                            ui.selectable_value(&mut self.key, i as u8 + 4, *name);
                         }
                     });
             });
@@ -878,14 +898,15 @@ impl App {
         footer(ui);
         ui.horizontal(|ui| {
             let mods = self.mods[0] as u8 + 2 * self.mods[1] as u8 + 4 * self.mods[2] as u8;
-            let new = ACTIONS
-                .get(self.mapping)
-                .map_or([2, 2, mods, self.key, 0, 0, 0], |a| a.1);
-            let new = Binding::both(if self.mapping_dirty {
-                new
-            } else {
-                s.binding.live
-            });
+            let raw = match self.mapping {
+                i if i == ACTIONS.len() => match s.binding.live {
+                    [2, 1, m, key, 0, 0, 0] if (m, key) == (mods, self.key) => s.binding.live,
+                    _ => [2, 2, mods, self.key, 0, 0, 0],
+                },
+                i => ACTIONS.get(i).map_or(s.binding.live, |a| a.1),
+            };
+            self.mapping_dirty = raw != s.binding.live;
+            let new = Binding::both(raw);
             let ready = (self.mapping_dirty || s.binding.live != s.binding.stored)
                 && new != s.binding
                 && !unknown
@@ -897,12 +918,13 @@ impl App {
                 self.request(ui.ctx(), Some(Edit::Button(s.address, s.binding, new)))
             }
             if self.mapping_dirty && ui.button("Discard").clicked() {
-                self.request(ui.ctx(), Some(Edit::Select))
+                self.reset_mapping(s.binding.live)
             }
             if let Some((address, id, old, applied)) = self.undo
                 && address == s.address
                 && s.binding == applied
                 && id == slot
+                && !self.mapping_dirty
                 && ui.button("Undo last change").clicked()
             {
                 self.request(ui.ctx(), Some(Edit::Button(s.address, s.binding, old)))
@@ -1181,7 +1203,9 @@ impl App {
             .and_then(|r| r.state.as_ref().err())
             .map(String::as_str)
             .unwrap_or("No response from the mouse");
-        let offline = reason.contains("asleep") || reason.contains("Pair ");
+        let conflict = reason == CONFLICT;
+        let offline =
+            reason.contains("timed out") || reason.contains("asleep") || reason.contains("Pair ");
         ui.heading(if busy {
             "Connecting to Naga V3 Pro"
         } else if offline {
@@ -1258,7 +1282,12 @@ impl App {
             {
                 self.request(ui.ctx(), None)
             }
-            if !busy {
+            if !busy && conflict {
+                if ui.button("Discard edits and refresh").clicked() {
+                    self.baseline = None;
+                    self.request(ui.ctx(), None);
+                }
+            } else if !busy {
                 let secs = self
                     .next
                     .saturating_duration_since(Instant::now())
@@ -1299,7 +1328,14 @@ impl App {
             .as_ref()
             .and_then(|r| r.state.as_ref().ok())
             .copied();
-        if self.pending.is_none() && !s.is_some_and(|s| self.dirty(s)) {
+        if self.pending.is_none()
+            && !s.is_some_and(|s| self.dirty(s))
+            && !ctx.memory(|m| m.any_popup_open())
+            && !self
+                .last
+                .as_ref()
+                .is_some_and(|r| r.state.as_ref().err().is_some_and(|e| e == CONFLICT))
+        {
             if self.next <= Instant::now() {
                 self.request(ctx, None)
             } else {
@@ -1398,18 +1434,20 @@ impl App {
                             if self.pending.is_some() && (s.is_some() || self.tab == 3) {
                                 ui.spinner();
                             }
-                            if s.is_none()
-                                && !self.unsaved.is_empty()
+                            if !self.unsaved.is_empty()
                                 && ui
                                     .button(format!("Retry local saves ({})", self.unsaved.len()))
                                     .clicked()
                             {
+                                let mut failure = None;
                                 for ((address, zone), light) in std::mem::take(&mut self.unsaved) {
                                     self.save_verified(address, zone, light);
+                                    if self.unsaved.contains_key(&(address, zone)) {
+                                        failure = Some(std::mem::take(&mut self.message));
+                                    }
                                 }
-                                if !self.unsaved.is_empty() {
-                                    self.message =
-                                        format!("{} local saves still pending", self.unsaved.len());
+                                if let Some(error) = failure {
+                                    self.message = error;
                                 }
                             }
                             let panel_shows_status = self.tab != 3

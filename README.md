@@ -6,7 +6,7 @@ Synapse, a receiver, a cable or administrator privileges.
 
 ## Build and run
 
-Install stable [Rust for Windows](https://rustup.rs/) with the MSVC toolchain,
+Install stable [Rust for Windows](https://rustup.rs/) (1.88 or later) with the MSVC toolchain,
 Visual Studio C++ Build Tools and a Windows SDK. Pair the mouse in Windows,
 select Bluetooth mode and wake it. From the repository root, run in PowerShell
 
@@ -20,7 +20,8 @@ connecting. If the mouse is asleep, wake it and select **Refresh**.
 **Refresh discards unsaved edits.** The app refreshes automatically once a
 minute when there are no pending edits. After a connection failure, **Try again**
 and automatic retries keep drafts if the same mouse and edited settings still
-match. If they conflict, reconnect the original mouse or use **Refresh** to
+match. A conflict pauses automatic retries. Reconnect the original mouse and
+select **Try again**, or use **Refresh** to
 discard the edits.
 
 ## Change settings
@@ -40,8 +41,8 @@ discard the edits.
   replays presets. Wave presets retain direction and speed. Older five-byte
   files load with the original defaults. If local saving fails, use **Retry save**
   in that zone before closing the app. It saves the last verified effect to
-  disk without sending another Bluetooth command. While disconnected, use
-  **Retry local saves** to retry all pending files. Effects such as Pulse
+  disk without sending another Bluetooth command. Use **Retry local saves** on any tab
+  to retry all pending files, even while disconnected. Effects such as Pulse
   cannot be saved locally. Older development builds cannot read new presets.
 - **Buttons** maps the top buttons, middle click and side plates. The quick
   preset immediately assigns Forward and Back to the two DPI buttons.

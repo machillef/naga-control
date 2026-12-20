@@ -133,13 +133,21 @@ impl Session {
             mouse.GetGattServicesForUuidAsync(GUID::from_u128(vendor))
         })?;
         check(services.Status()?)?;
-        let service = services.Services()?.GetAt(0)?;
+        let services = services.Services()?;
+        if services.Size()? == 0 {
+            return Err("Naga control service missing. Check Bluetooth pairing.".into());
+        }
+        let service = services.GetAt(0)?;
         let get = |id| -> Result<GattCharacteristic> {
             let chars = wait_for(end, || {
                 service.GetCharacteristicsForUuidAsync(GUID::from_u128(id))
             })?;
             check(chars.Status()?)?;
-            Ok(chars.Characteristics()?.GetAt(0)?)
+            let chars = chars.Characteristics()?;
+            if chars.Size()? == 0 {
+                return Err("Naga control characteristic missing. Check Bluetooth pairing.".into());
+            }
+            Ok(chars.GetAt(0)?)
         };
         let tx = get(vendor + (1 << 96))?;
         let notify = get(vendor + (2 << 96))?;
@@ -428,7 +436,11 @@ fn process(
             if !read_light(&mut send, led)?.equivalent(&old) {
                 return Err("Lighting changed. Refresh first.".into());
             }
-            if old.effect != new.effect {
+            let effect_changed = !old.equivalent(&Light {
+                brightness: old.brightness,
+                ..new
+            });
+            if effect_changed {
                 send([16, 3, 0, led], &new.effect)?;
             }
             if old.brightness != new.brightness {
@@ -438,7 +450,7 @@ fn process(
             if !s.lights[i].equivalent(&new) {
                 return Err("RGB readback differs. Refresh to check.".into());
             }
-            if old.effect != new.effect && matches!(new.effect[0], 0 | 3 | 4) {
+            if effect_changed && matches!(new.effect[0], 0 | 3 | 4) {
                 for (j, id) in ZONES.into_iter().enumerate() {
                     if j != i {
                         s.lights[j] = read_light(&mut send, id)?;
@@ -945,6 +957,11 @@ mod integration {
         s.top = crate::NAV.map(Binding::both);
         app.accept(report(s, 64, Some(Edit::Pair(before, crate::NAV))));
         assert!(visible(&mut app));
+        app.mapping = 0;
+        assert!(!visible(&mut app));
+        assert!(app.mapping_dirty);
+        app.reset_mapping(s.binding.live);
+        assert!(visible(&mut app));
         s.address = 1;
         app.accept(report(s, 64, None));
         assert!(!visible(&mut app));
@@ -962,6 +979,32 @@ mod integration {
         assert!(app.undo.is_none());
     }
     #[test]
+    fn reverting_mapping_unblocks_selection_without_bluetooth() {
+        let mut app = crate::App {
+            tab: 2,
+            ..Default::default()
+        };
+        let mut s = emulate(None, false).unwrap();
+        s.binding = Binding::both([2, 1, 1, 4, 0, 0, 0]);
+        app.accept(crate::Report {
+            job: Job {
+                slot: 11,
+                edit: None,
+            },
+            state: Ok(s),
+            steps: vec![],
+            ms: 0.,
+        });
+        let ctx = eframe::egui::Context::default();
+        crate::style(&ctx);
+        for changed in [true, false] {
+            app.mods[1] = changed;
+            let _ = ctx.run(Default::default(), |ctx| app.draw(ctx));
+            assert_eq!(app.dirty(s), changed);
+            assert!(app.worker.is_none());
+        }
+    }
+    #[test]
     fn custom_binding_and_drafts() {
         let mut s = emulate(None, false).unwrap();
         s.binding.live = [0x12, 1, 1, 0, 0, 0, 0];
@@ -975,7 +1018,9 @@ mod integration {
         app.accept(report(None));
         assert!(app.mapping > crate::ACTIONS.len() && !app.dirty(s));
         app.zone = 2;
+        app.drafts[0].effect[9] ^= 1;
         assert!(!app.dirty(s));
+        assert!(crate::describe([2, 2, 8, 4, 0, 0, 0]).starts_with("Custom"));
         app.drafts[1].brightness = 43;
         app.dpi[0][0] = "1234".into();
         app.accept(report(Some(Edit::Select)));
