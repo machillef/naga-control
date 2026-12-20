@@ -24,7 +24,26 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Remap build paths
+        shell: pwsh
+        run: |
+          $flags = "--remap-path-prefix=$HOME=/build/home" + [char]31 + "--remap-path-prefix=$PWD=/build/naga-control"
+          "CARGO_ENCODED_RUSTFLAGS=$flags" >> $env:GITHUB_ENV
+          "CARGO_PROFILE_RELEASE_STRIP=symbols" >> $env:GITHUB_ENV
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --locked --release --all-targets -- -D warnings
       - run: cargo +stable test --locked --release
       - run: cargo +stable build --locked --release
+      - name: Package and verify Windows x64
+        run: python -I .github/package.py
+      - name: Upload verified package
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'machillef/naga-control' && !github.event.repository.private
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: naga-control-windows-x64-${{ github.sha }}
+          path: |
+            target/release/dist/*.zip
+            target/release/dist/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

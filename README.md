@@ -4,6 +4,14 @@ Configure one paired Razer Naga V3 Pro on Windows over Bluetooth LE
 (`068E:00E9`). Naga Control is an independent project. It works without
 Synapse, a receiver, a cable or administrator privileges.
 
+## Download
+
+Get the Windows x64 ZIP and its matching SHA-256 file from
+[GitHub Releases](https://github.com/machillef/naga-control/releases/latest).
+Compare the output of `Get-FileHash .\<filename>.zip -Algorithm SHA256` with
+the checksum before extracting the ZIP. Run `naga-control.exe` from the
+extracted folder. The executable is unsigned.
+
 ## Build and run
 
 Install stable [Rust for Windows](https://rustup.rs/) (1.88 or later) with the MSVC toolchain,
@@ -83,6 +91,27 @@ cargo +stable build --locked --release
 Tests cover simulated BLE exchanges, stale settings, write verification,
 connection failures and headless UI interactions. Third-party reviews are
 optional and manual.
+
+CI also builds and checks the Windows x64 ZIP on pull requests. Only pushes
+to the public upstream `main` upload a package. Open the successful CI run
+and download the artifact named for its commit. It contains the ZIP and its
+SHA-256 file and expires after seven days. These builds may share a version
+number. Only GitHub Releases are official releases.
+
+To package locally, set these variables in PowerShell before the release
+build to omit local paths, then run the packaging script with Python 3.11+
+from the repository root.
+
+```powershell
+$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$HOME=/build/home" + [char]31 + "--remap-path-prefix=$PWD=/build/naga-control"
+$env:CARGO_PROFILE_RELEASE_STRIP = "symbols"
+cargo +stable build --locked --release
+python -I .github/package.py
+```
+
+The script checks the executable architecture and build paths, collects
+licenses from the locked dependencies, and verifies the archive under
+`target/release/dist`.
 
 For a read-only hardware check, close the app and wait for the Windows
 executable to finish in PowerShell. Run from the repository root.
