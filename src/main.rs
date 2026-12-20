@@ -172,13 +172,15 @@ fn save_preset(address: u64, zone: usize, light: Light) -> std::io::Result<()> {
 struct Report {
     job: Job,
     state: Result<State, String>,
+    partial: Option<Light>,
     steps: Vec<(String, f64)>,
     ms: f64,
 }
 fn execute(session: &mut Option<ble::Session>, job: Job) -> Report {
     let now = Instant::now();
     let mut steps = vec![];
-    let state = ble::Session::run(session, job, &mut steps).map_err(|e| {
+    let mut partial = None;
+    let state = ble::Session::run(session, job, &mut steps, &mut partial).map_err(|e| {
         if e.downcast_ref::<mpsc::RecvTimeoutError>() == Some(&mpsc::RecvTimeoutError::Timeout) {
             "Bluetooth timed out. Wake the mouse and try again.".into()
         } else {
@@ -188,6 +190,7 @@ fn execute(session: &mut Option<ble::Session>, job: Job) -> Report {
     Report {
         job,
         state,
+        partial,
         steps,
         ms: now.elapsed().as_secs_f64() * 1000.,
     }
@@ -376,15 +379,6 @@ impl App {
                 {
                     self.undo = None
                 }
-                if let Some(Edit::Rgb(zone, ..)) = edit
-                    && let Some(old) = self.baseline
-                {
-                    for (i, light) in s.lights.iter().enumerate() {
-                        if i != zone && !light.equivalent(&old.lights[i]) {
-                            self.unsaved.remove(&(s.address, i));
-                        }
-                    }
-                }
                 self.baseline = Some(*s);
                 self.message = if matches!(edit, None | Some(Edit::Select)) {
                     "Settings read from the mouse"
@@ -396,7 +390,17 @@ impl App {
                     self.save_verified(s.address, zone, s.lights[zone]);
                 }
             }
-            Err(e) => self.message.clone_from(e),
+            Err(e) => {
+                self.message.clone_from(e);
+                if let (Some(Edit::Rgb(zone, ..)), Some(light), Some(old)) =
+                    (edit, r.partial, &mut self.baseline)
+                {
+                    old.lights[zone] = light;
+                    self.drafts[zone] = light;
+                    let address = old.address;
+                    self.save_verified(address, zone, light);
+                }
+            }
         }
         self.last = Some(r);
     }
@@ -1314,6 +1318,7 @@ impl App {
                             edit: None,
                         },
                         state: Err("Bluetooth worker stopped. Try again to reconnect.".into()),
+                        partial: None,
                         steps: Vec::new(),
                         ms: 0.,
                     });

@@ -182,6 +182,7 @@ impl Session {
         session: &mut Option<Self>,
         job: Job,
         trace: &mut Vec<(String, f64)>,
+        partial: &mut Option<Light>,
     ) -> Result<State> {
         let end = Instant::now() + Duration::from_secs(15);
         if session.is_none() && job.edit.is_some() {
@@ -201,7 +202,7 @@ impl Session {
             return Err("Mouse changed. Refresh first.".into());
         }
         let mut writing = false;
-        let mut result = process(job, link.cached, |key, body| {
+        let mut result = process(job, link.cached, partial, |key, body| {
             writing |= !body.is_empty();
             let t = Instant::now();
             let result = exchange(end, &link.tx, &link.rx, key, body);
@@ -239,6 +240,11 @@ impl Session {
             }
             Err(e) => {
                 *session = None;
+                if partial.is_some() {
+                    return Err(
+                        format!("Lighting verified. Another zone could not be read: {e}").into(),
+                    );
+                }
                 if writing
                     && e.downcast_ref::<mpsc::RecvTimeoutError>()
                         == Some(&mpsc::RecvTimeoutError::Timeout)
@@ -375,6 +381,7 @@ fn read_light(send: &mut SendPacket, led: u8) -> Result<Light> {
 fn process(
     job: Job,
     cache: Option<State>,
+    partial: &mut Option<Light>,
     mut send: impl FnMut([u8; 4], &[u8]) -> Result<Vec<u8>>,
 ) -> Result<State> {
     let slot = job.slot;
@@ -453,7 +460,9 @@ fn process(
             if effect_changed && matches!(new.effect[0], 0 | 3 | 4) {
                 for (j, id) in ZONES.into_iter().enumerate() {
                     if j != i {
-                        s.lights[j] = read_light(&mut send, id)?;
+                        s.lights[j] = read_light(&mut send, id).inspect_err(|_| {
+                            *partial = Some(s.lights[i]);
+                        })?;
                     }
                 }
             }
@@ -603,7 +612,7 @@ mod integration {
         }; 3];
         let mut block = [[6, 1, 1, 0, 0, 0, 0]; 2];
         let mut dpi = tests::REPORT;
-        process(Job { slot: 11, edit }, None, |key, body| {
+        process(Job { slot: 11, edit }, None, &mut None, |key, body| {
             let zone = ZONES.iter().position(|&led| led == key[3]);
             Ok(match key {
                 [5, 129, 0, 1] => vec![155],
@@ -695,6 +704,7 @@ mod integration {
                 edit: Some(Edit::Select),
             },
             Some(s),
+            &mut None,
             |k, _| {
                 commands.push(k);
                 Ok(vec![12, 0, 6, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0])
@@ -713,7 +723,7 @@ mod integration {
                 slot: 11,
                 edit: Some(Edit::Pair(s.top, target)),
             };
-            s = process(job, Some(s), |key, payload| {
+            s = process(job, Some(s), &mut None, |key, payload| {
                 let id = (key[3] - 11) as usize;
                 let top = &mut top[key[2] as usize];
                 if key[1] == 4 {
@@ -781,6 +791,7 @@ mod integration {
                 edit: Some(Edit::Button(0, old, Binding::both(crate::NAV[1]))),
             },
             Some(s),
+            &mut None,
             |key, body| {
                 assert_eq!(key[1], 132);
                 assert!(body.is_empty());
@@ -857,6 +868,7 @@ mod integration {
         let report = |state, edit| crate::Report {
             job: Job { slot: 11, edit },
             state,
+            partial: None,
             steps: vec![],
             ms: 0.,
         };
@@ -879,6 +891,57 @@ mod integration {
         assert_eq!(app.dpi[0][0], "1300");
         assert_eq!(app.drafts[0], draft);
         assert_eq!(app.drafts[1], s.lights[1]);
+    }
+    #[test]
+    fn failed_sibling_read_retains_only_verified_lighting() {
+        let s = emulate(None, false).unwrap();
+        let old = s.lights[0];
+        let wave = Light::from_preset(&[4, old.brightness, 0, 0, 0]).unwrap();
+        let job = Job {
+            slot: 11,
+            edit: Some(Edit::Rgb(0, old, wave)),
+        };
+        for apply in [false, true] {
+            let mut live = old;
+            let mut partial = None;
+            let result = process(job, Some(s), &mut partial, |key, _| {
+                Ok(match key {
+                    [16, 131, 0, 1] => live.effect.to_vec(),
+                    [16, 133, 1, 1] => vec![live.brightness],
+                    [16, 3, 0, 1] => {
+                        if apply {
+                            live = wave;
+                        }
+                        vec![]
+                    }
+                    [16, 131, 0, 4] => return Err("disconnected".into()),
+                    _ => panic!("Unexpected command {key:?}"),
+                })
+            });
+            assert!(result.is_err());
+            assert_eq!(partial, apply.then_some(wave));
+        }
+    }
+    #[test]
+    fn indirect_zone_change_preserves_explicit_pending_preset() {
+        let mut app = crate::App::default();
+        let mut s = emulate(None, false).unwrap();
+        let old = s.lights[0];
+        app.baseline = Some(s);
+        app.unsaved.insert((s.address, 1), old);
+        s.lights[0].effect[0] = 2;
+        s.lights[1].effect[0] = 4;
+        app.accept(crate::Report {
+            job: Job {
+                slot: 11,
+                edit: Some(Edit::Rgb(0, old, s.lights[0])),
+            },
+            state: Ok(s),
+            partial: None,
+            steps: vec![],
+            ms: 0.,
+        });
+        assert_eq!(app.unsaved.get(&(s.address, 1)), Some(&old));
     }
     #[test]
     fn unsupported_effect_supersedes_only_its_own_pending_save() {
@@ -943,6 +1006,7 @@ mod integration {
         let report = |state, slot, edit| crate::Report {
             job: Job { slot, edit },
             state: Ok(state),
+            partial: None,
             steps: vec![],
             ms: 0.,
         };
@@ -992,6 +1056,7 @@ mod integration {
                 edit: None,
             },
             state: Ok(s),
+            partial: None,
             steps: vec![],
             ms: 0.,
         });
@@ -1012,6 +1077,7 @@ mod integration {
         let report = |edit| crate::Report {
             job: Job { slot: 11, edit },
             state: Ok(s),
+            partial: None,
             steps: vec![],
             ms: 0.,
         };
@@ -1046,6 +1112,7 @@ mod integration {
                 edit: None,
             },
             state: Ok(state),
+            partial: None,
             steps: vec![],
             ms: 0.,
         });
@@ -1114,6 +1181,7 @@ mod integration {
                 edit: None,
             },
             state: Ok(emulate(None, false).unwrap()),
+            partial: None,
             steps: [
                 "Connect",
                 "Battery",

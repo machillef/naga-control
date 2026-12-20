@@ -44,6 +44,10 @@ discard the edits.
   disk without sending another Bluetooth command. Use **Retry local saves** on any tab
   to retry all pending files, even while disconnected. Effects such as Pulse
   cannot be saved locally. Older development builds cannot read new presets.
+  A verified preset belongs to the zone you applied it to. Changes to other
+  zones do not replace their pending saves. If reading another zone fails
+  after verification, the app still saves your selected preset or offers a
+  local retry. Reconnect to check the remaining zones.
 - **Buttons** maps the top buttons, middle click and side plates. The quick
   preset immediately assigns Forward and Back to the two DPI buttons.
   **Restore DPI Up / Down** immediately restores their factory actions.
