@@ -206,7 +206,8 @@ struct App {
     side_view: bool,
     last: Option<Report>,
     baseline: Option<State>,
-    pending: Option<mpsc::Receiver<Report>>,
+    pending: Option<(Job, mpsc::Receiver<Report>)>,
+    closing: bool,
     next: Instant,
     tab: usize,
     slot: u8,
@@ -234,6 +235,7 @@ impl Default for App {
             last: None,
             baseline: None,
             pending: None,
+            closing: false,
             next: Instant::now(),
             tab: 0,
             slot: 11,
@@ -280,7 +282,7 @@ impl App {
             });
             sender
         });
-        self.pending = Some(rx);
+        self.pending = Some((job, rx));
         self.message = if matches!(edit, None | Some(Edit::Select)) {
             "Reading mouse settings…"
         } else {
@@ -408,6 +410,7 @@ impl App {
         let key = (address, zone);
         self.unsaved.remove(&key);
         if Light::from_preset(&light.preset()).is_none() {
+            self.closing = false;
             self.message = "Lighting applied. This effect cannot be saved locally.".into();
             return;
         }
@@ -728,17 +731,17 @@ impl App {
             {
                 self.request(ui.ctx(), Some(Edit::Rgb(i, s.lights[i], next)))
             }
-            if let Some(&light) = self.unsaved.get(&(s.address, i)) {
-                if ui
+            if let Some(&light) = self.unsaved.get(&(s.address, i))
+                && ui
                     .button("Retry save")
                     .on_hover_text(
                         "Save the last verified effect on this PC without writing to the mouse.",
                     )
                     .clicked()
-                {
-                    self.save_verified(s.address, i, light);
-                }
-            } else if ui
+            {
+                self.save_verified(s.address, i, light);
+            }
+            if ui
                 .add_enabled(next.equivalent(&s.lights[i]), Button::new("Load saved"))
                 .on_hover_text("Preview this zone’s last preset from this PC.")
                 .clicked()
@@ -770,14 +773,7 @@ impl App {
                 .filter(|(draft, live)| !draft.equivalent(live))
                 .count();
             if count > 0 {
-                ui.colored_label(
-                    MINT,
-                    if count == 1 {
-                        "• 1 zone not applied".into()
-                    } else {
-                        format!("• {count} zones not applied")
-                    },
-                );
+                ui.colored_label(MINT, format!("• {count} pending"));
             }
         });
     }
@@ -1303,7 +1299,7 @@ impl App {
         });
     }
     fn draw(&mut self, ctx: &Context) {
-        if let Some(rx) = &self.pending {
+        if let Some((_, rx)) = &self.pending {
             match rx.try_recv() {
                 Ok(r) => {
                     self.pending = None;
@@ -1467,6 +1463,50 @@ impl App {
                         });
                     });
             });
+        let applying = self
+            .pending
+            .as_ref()
+            .is_some_and(|(job, _)| matches!(job.edit, Some(Edit::Rgb(..))));
+        if ctx.input(|i| i.viewport().close_requested()) && (applying || !self.unsaved.is_empty()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.closing = true;
+        }
+        if self.closing {
+            if !applying && self.unsaved.is_empty() {
+                self.closing = false;
+                if self.last.as_ref().is_some_and(|r| r.state.is_ok()) {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                return;
+            }
+            Modal::new(Id::new("pending_lighting"))
+                .frame(card())
+                .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing.y = 10.;
+                    ui.spacing_mut().interact_size.y = 32.;
+                    ui.set_width(340.);
+                    ui.heading("Lighting presets");
+                    if applying {
+                        ui.label(
+                            "Waiting for lighting verification and local save before closing…",
+                        );
+                    } else {
+                        ui.label(
+                        "Closing now will discard pending local saves. Keep the app open to retry.",
+                    );
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Keep open").clicked() {
+                            self.closing = false;
+                        }
+                        if !applying && ui.button("Discard and close").clicked() {
+                            self.unsaved.clear();
+                            self.closing = false;
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                    });
+                });
+        }
     }
 }
 fn main() -> eframe::Result {

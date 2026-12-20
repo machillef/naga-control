@@ -48,6 +48,9 @@ discard the edits.
   zones do not replace their pending saves. If reading another zone fails
   after verification, the app still saves your selected preset or offers a
   local retry. Reconnect to check the remaining zones.
+  **Load saved** can still preview an older file while a replacement is pending.
+  Closing during a lighting change waits for verification and local saving.
+  If a save fails, keep the app open to retry or discard the pending saves.
 - **Buttons** maps the top buttons, middle click and side plates. The quick
   preset immediately assigns Forward and Back to the two DPI buttons.
   **Restore DPI Up / Down** immediately restores their factory actions.

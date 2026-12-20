@@ -854,7 +854,13 @@ mod integration {
         let mut app = crate::App::default();
         let (tx, rx) = mpsc::channel();
         drop(tx);
-        app.pending = Some(rx);
+        app.pending = Some((
+            Job {
+                slot: 11,
+                edit: None,
+            },
+            rx,
+        ));
         let ctx = eframe::egui::Context::default();
         crate::style(&ctx);
         let frame = ctx.run(Default::default(), |ctx| app.draw(ctx));
@@ -1167,6 +1173,64 @@ mod integration {
         click(&mut app, 417., 496.);
         let (job, _, _) = jobs.try_recv().unwrap();
         assert!(matches!(job.edit,Some(Edit::Dpi(_,next)) if next.axes(0)==axes));
+    }
+    #[test]
+    fn close_guards_lighting_and_pending_save_keeps_load_available() {
+        use eframe::egui::*;
+        let ctx = Context::default();
+        crate::style(&ctx);
+        let (tx, jobs) = mpsc::channel();
+        let mut app = crate::App {
+            worker: Some(tx),
+            tab: 1,
+            ..Default::default()
+        };
+        let s = emulate(None, false).unwrap();
+        app.accept(crate::Report {
+            job: Job {
+                slot: 11,
+                edit: None,
+            },
+            state: Ok(s),
+            partial: None,
+            steps: vec![],
+            ms: 0.,
+        });
+        let light = s.lights[0];
+        app.unsaved.insert((s.address, 0), light);
+        let frame = ctx.run(Default::default(), |ctx| app.draw(ctx));
+        for label in ["Load saved", "Retry save"] {
+            assert!(
+                frame
+                    .shapes
+                    .iter()
+                    .any(|item| matches!(&item.shape,Shape::Text(t) if t.galley.text()==label)),
+                "{label}"
+            );
+        }
+        app.unsaved.clear();
+        app.request(&ctx, Some(Edit::Rgb(0, light, light)));
+        let (_, reply, _) = jobs.try_recv().unwrap();
+        let mut input = RawInput::default();
+        input
+            .viewports
+            .get_mut(&ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(ViewportEvent::Close);
+        let frame = ctx.run(input, |ctx| app.draw(ctx));
+        assert!(
+            frame.viewport_output[&ViewportId::ROOT]
+                .commands
+                .contains(&ViewportCommand::CancelClose)
+        );
+        drop(reply);
+        let frame = ctx.run(Default::default(), |ctx| app.draw(ctx));
+        assert!(
+            !frame.viewport_output[&ViewportId::ROOT]
+                .commands
+                .contains(&ViewportCommand::Close)
+        );
     }
     #[test]
     fn headless_tabs() {
