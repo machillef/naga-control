@@ -162,9 +162,6 @@ fn save_preset(address: u64, zone: usize, light: Light) -> std::io::Result<()> {
     let path = preset_path(address, zone)?;
     std::fs::create_dir_all(path.parent().unwrap())?;
     let data = light.preset();
-    if Light::from_preset(&data).is_none() {
-        return Err(std::io::Error::other("Unsupported effect"));
-    }
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&temp, data)?;
     std::fs::rename(temp, path)
@@ -195,6 +192,7 @@ struct App {
     photos: Option<[TextureHandle; 2]>,
     side_view: bool,
     last: Option<Report>,
+    baseline: Option<State>,
     pending: Option<mpsc::Receiver<Report>>,
     next: Instant,
     tab: usize,
@@ -205,7 +203,7 @@ struct App {
     advanced_dpi: bool,
     linked: [bool; 5],
     drafts: [Light; 3],
-    unsaved: [Option<(u64, Light)>; 3],
+    unsaved: std::collections::BTreeMap<(u64, usize), Light>,
     colors: [[u8; 3]; 3],
     mapping: usize,
     key: u8,
@@ -221,6 +219,7 @@ impl Default for App {
             photos: None,
             side_view: false,
             last: None,
+            baseline: None,
             pending: None,
             next: Instant::now(),
             tab: 0,
@@ -239,7 +238,7 @@ impl Default for App {
             key: 4,
             mods: [false; 3],
             undo: None,
-            unsaved: [None; 3],
+            unsaved: Default::default(),
             message: String::new(),
             mapping_dirty: false,
         }
@@ -280,18 +279,34 @@ impl App {
         }
     }
     fn dirty(&self, s: State) -> bool {
-        self.mapping_dirty
-            || self.drafts != s.lights
-            || s.table.is_some_and(|t| {
-                self.selected != t.active() || (0..t.count()).any(|i| self.dpi_axes(i) != t.axes(i))
-            })
+        self.mapping_dirty || self.drafts != s.lights || self.dpi_dirty(s)
     }
-    fn accept(&mut self, r: Report) {
+    fn dpi_dirty(&self, s: State) -> bool {
+        s.table.is_some_and(|t| {
+            self.selected != t.active() || (0..t.count()).any(|i| self.dpi_axes(i) != t.axes(i))
+        })
+    }
+    fn accept(&mut self, mut r: Report) {
         self.next = Instant::now() + Duration::from_secs(60);
+        let edit = r.job.edit;
+        let recovery = self
+            .baseline
+            .filter(|old| edit.is_none() && self.dirty(*old));
+        if let (Some(old), Ok(fresh)) = (recovery, &r.state)
+            && (old.address != fresh.address
+                || (self.dpi_dirty(old) && old.table != fresh.table)
+                || (self.mapping_dirty && old.binding != fresh.binding)
+                || (0..3).any(|i| {
+                    self.drafts[i] != old.lights[i] && !old.lights[i].equivalent(&fresh.lights[i])
+                }))
+        {
+            r.state =
+                Err("Mouse or settings changed. Drafts held. Refresh to discard them.".into());
+        }
         match &r.state {
             Ok(s) => {
-                let edit = r.job.edit;
-                if matches!(edit, None | Some(Edit::Dpi(..)))
+                if (matches!(edit, Some(Edit::Dpi(..)))
+                    || (edit.is_none() && !recovery.is_some_and(|old| self.dpi_dirty(old))))
                     && let Some(t) = s.table
                 {
                     self.selected = t.active();
@@ -302,13 +317,10 @@ impl App {
                     }
                 }
                 for (i, l) in s.lights.iter().enumerate() {
-                    if edit.is_none()
-                        || matches!(edit,Some(Edit::Rgb(zone,..)) if zone==i)
+                    if matches!(edit,Some(Edit::Rgb(zone,..)) if zone==i)
                         || self
-                            .last
-                            .as_ref()
-                            .and_then(|r| r.state.as_ref().ok())
-                            .is_some_and(|old| old.lights[i] == self.drafts[i])
+                            .baseline
+                            .is_none_or(|old| old.lights[i] == self.drafts[i])
                     {
                         self.drafts[i] = *l;
                         if l.effect[0] == 1 {
@@ -316,7 +328,9 @@ impl App {
                         }
                     }
                 }
-                if !matches!(edit, Some(Edit::Dpi(..) | Edit::Rgb(..))) {
+                if !matches!(edit, Some(Edit::Dpi(..) | Edit::Rgb(..)))
+                    && !(recovery.is_some() && self.mapping_dirty)
+                {
                     self.mapping = ACTIONS
                         .iter()
                         .position(|(_, raw)| *raw == s.binding.live)
@@ -344,6 +358,7 @@ impl App {
                 {
                     self.undo = None
                 }
+                self.baseline = Some(*s);
                 self.message = if matches!(edit, None | Some(Edit::Select)) {
                     "Settings read from the mouse"
                 } else {
@@ -354,18 +369,23 @@ impl App {
                     self.save_verified(s.address, zone, s.lights[zone]);
                 }
             }
-            Err(e) => self.message = format!("{e}  ·  Refresh to check settings."),
+            Err(e) => self.message.clone_from(e),
         }
         self.last = Some(r);
     }
     fn save_verified(&mut self, address: u64, zone: usize, light: Light) {
+        let key = (address, zone);
+        self.unsaved.remove(&key);
+        if Light::from_preset(&light.preset()).is_none() {
+            self.message = "Lighting applied. This effect cannot be saved locally.".into();
+            return;
+        }
         match save_preset(address, zone, light) {
             Ok(()) => {
-                self.unsaved[zone] = None;
                 self.message = "Verified preset saved on this PC".into();
             }
             Err(e) => {
-                self.unsaved[zone] = Some((address, light));
+                self.unsaved.insert(key, light);
                 self.message = format!("Lighting applied, but local save failed: {e}");
             }
         }
@@ -675,9 +695,7 @@ impl App {
             {
                 self.request(ui.ctx(), Some(Edit::Rgb(i, s.lights[i], next)))
             }
-            if let Some((address, light)) =
-                self.unsaved[i].filter(|(address, _)| *address == s.address)
-            {
+            if let Some(&light) = self.unsaved.get(&(s.address, i)) {
                 if ui
                     .button("Retry save")
                     .on_hover_text(
@@ -685,7 +703,7 @@ impl App {
                     )
                     .clicked()
                 {
-                    self.save_verified(address, i, light);
+                    self.save_verified(s.address, i, light);
                 }
             } else if ui
                 .add_enabled(next == s.lights[i], Button::new("Load saved"))
@@ -932,7 +950,8 @@ impl App {
             footer(ui);
             if ui.button("Copy trace").clicked() {
                 ui.ctx().copy_text(format!(
-                    "Total {:.2} ms\n{}",
+                    "{}\nTotal {:.2} ms\n{}",
+                    r.state.as_ref().map(|_| "OK").unwrap_or_else(|e| e),
                     r.ms,
                     r.steps
                         .iter()
@@ -1260,9 +1279,15 @@ impl App {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.pending = None;
                     self.worker = None;
-                    self.last = None;
-                    self.next = Instant::now() + Duration::from_secs(60);
-                    self.message = "Bluetooth worker stopped. Refresh to reconnect.".into();
+                    self.accept(Report {
+                        job: Job {
+                            slot: self.slot,
+                            edit: None,
+                        },
+                        state: Err("Bluetooth worker stopped. Try again to reconnect.".into()),
+                        steps: Vec::new(),
+                        ms: 0.,
+                    });
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(150))
@@ -1306,6 +1331,7 @@ impl App {
                                     .on_hover_text("Reload settings and discard edits")
                                     .clicked()
                                 {
+                                    self.baseline = None;
                                     self.request(ctx, None)
                                 }
                                 ui.colored_label(
@@ -1372,7 +1398,27 @@ impl App {
                             if self.pending.is_some() && (s.is_some() || self.tab == 3) {
                                 ui.spinner();
                             }
-                            if s.is_some() || self.tab == 3 {
+                            if s.is_none()
+                                && !self.unsaved.is_empty()
+                                && ui
+                                    .button(format!("Retry local saves ({})", self.unsaved.len()))
+                                    .clicked()
+                            {
+                                for ((address, zone), light) in std::mem::take(&mut self.unsaved) {
+                                    self.save_verified(address, zone, light);
+                                }
+                                if !self.unsaved.is_empty() {
+                                    self.message =
+                                        format!("{} local saves still pending", self.unsaved.len());
+                                }
+                            }
+                            let panel_shows_status = self.tab != 3
+                                && s.is_none()
+                                && (self.pending.is_some()
+                                    || self.last.as_ref().is_some_and(|r| {
+                                        r.state.as_ref().err() == Some(&self.message)
+                                    }));
+                            if !panel_shows_status {
                                 ui.colored_label(MUTED, &self.message);
                             }
                         });

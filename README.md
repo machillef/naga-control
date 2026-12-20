@@ -18,7 +18,10 @@ cargo build --locked --release
 Run one instance at a time. Close other mouse configuration tools before
 connecting. If the mouse is asleep, wake it and select **Refresh**.
 **Refresh discards unsaved edits.** The app refreshes automatically once a
-minute when there are no pending edits.
+minute when there are no pending edits. After a connection failure, **Try again**
+and automatic retries keep drafts if the same mouse and edited settings still
+match. If they conflict, reconnect the original mouse or use **Refresh** to
+discard the edits.
 
 ## Change settings
 
@@ -37,7 +40,9 @@ minute when there are no pending edits.
   replays presets. Wave presets retain direction and speed. Older five-byte
   files load with the original defaults. If local saving fails, use **Retry save**
   in that zone before closing the app. It saves the last verified effect to
-  disk without sending another Bluetooth command.
+  disk without sending another Bluetooth command. While disconnected, use
+  **Retry local saves** to retry all pending files. Effects such as Pulse
+  cannot be saved locally. Older development builds cannot read new presets.
 - **Buttons** maps the top buttons, middle click and side plates. The quick
   preset immediately assigns Forward and Back to the two DPI buttons.
   **Restore DPI Up / Down** immediately restores their factory actions.
@@ -83,7 +88,9 @@ Get-Content -LiteralPath .\naga-trace.txt
 Exit code 0 means the reads succeeded. Code 1 means a read failed and the
 log contains diagnostics. Code 2 means writing the log failed and an older
 file may still exist. Each Bluetooth job has a 15-second deadline. After a
-write timeout the outcome is unknown. Refresh before making another change.
+write timeout the outcome is unknown. Cancellation cannot guarantee a pending
+write stopped. Let the mouse reconnect and verify the values again before
+making another change.
 
 Review traces and screenshots for personal data
 before sharing.

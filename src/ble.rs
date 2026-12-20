@@ -763,9 +763,22 @@ mod integration {
             stored: crate::NAV[0],
             ..s.binding
         };
-        let err = emulate(
-            Some(Edit::Button(0, old, Binding::both(crate::NAV[1]))),
-            false,
+        let err = process(
+            Job {
+                slot: 11,
+                edit: Some(Edit::Button(0, old, Binding::both(crate::NAV[1]))),
+            },
+            Some(s),
+            |key, body| {
+                assert_eq!(key[1], 132);
+                assert!(body.is_empty());
+                let mut data = vec![0; 16];
+                data[0] = 11;
+                for (i, byte) in s.binding.live.iter().enumerate() {
+                    data[2 + i * 2] = *byte;
+                }
+                Ok(data)
+            },
         )
         .unwrap_err();
         assert!(err.to_string().contains("Binding changed"));
@@ -821,8 +834,54 @@ mod integration {
         app.pending = Some(rx);
         let ctx = eframe::egui::Context::default();
         crate::style(&ctx);
-        let _ = ctx.run(Default::default(), |ctx| app.draw(ctx));
+        let frame = ctx.run(Default::default(), |ctx| app.draw(ctx));
+        assert!(frame.shapes.iter().any(|item|matches!(&item.shape,eframe::egui::Shape::Text(t) if t.galley.text().contains("Bluetooth worker stopped"))));
         assert!(app.pending.is_none() && app.worker.is_none());
+    }
+    #[test]
+    fn recovery_keeps_edits_only_against_the_original_mouse_settings() {
+        let mut app = crate::App::default();
+        let mut s = emulate(None, false).unwrap();
+        let report = |state, edit| crate::Report {
+            job: Job { slot: 11, edit },
+            state,
+            steps: vec![],
+            ms: 0.,
+        };
+        app.accept(report(Ok(s), None));
+        app.dpi[0][0] = "1300".into();
+        app.drafts[0].brightness ^= 1;
+        let draft = app.drafts[0];
+        app.accept(report(Err("offline".into()), Some(Edit::Select)));
+        s.address = 1;
+        app.accept(report(Ok(s), None));
+        assert!(app.last.as_ref().unwrap().state.is_err());
+        s.address = 0;
+        s.lights[0].brightness ^= 2;
+        app.accept(report(Ok(s), None));
+        assert!(app.last.as_ref().unwrap().state.is_err());
+        s.lights[0].brightness ^= 2;
+        s.lights[1].brightness ^= 1;
+        app.accept(report(Ok(s), None));
+        assert!(app.last.as_ref().unwrap().state.is_ok());
+        assert_eq!(app.dpi[0][0], "1300");
+        assert_eq!(app.drafts[0], draft);
+        assert_eq!(app.drafts[1], s.lights[1]);
+    }
+    #[test]
+    fn unsupported_effect_supersedes_only_its_own_pending_save() {
+        let mut app = crate::App::default();
+        let mut light = emulate(None, false).unwrap().lights[0];
+        for key in [(1, 0), (2, 0), (1, 1)] {
+            app.unsaved.insert(key, light);
+        }
+        light.effect[0] = 2;
+        app.save_verified(1, 0, light);
+        assert_eq!(
+            app.unsaved.keys().copied().collect::<Vec<_>>(),
+            [(1, 1), (2, 0)]
+        );
+        assert!(app.message.contains("cannot be saved"));
     }
     #[test]
     fn deadline_bounds_winrt_and_queued_notifications() {
