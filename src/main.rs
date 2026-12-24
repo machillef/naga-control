@@ -155,6 +155,7 @@ fn preset_path(address: u64, zone: usize) -> std::io::Result<std::path::PathBuf>
     #[cfg(target_os = "linux")]
     let root = std::env::var_os("XDG_DATA_HOME")
         .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
         .or_else(|| {
             std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
         })

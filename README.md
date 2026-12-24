@@ -107,8 +107,8 @@ zoom and Ctrl+0 to reset.
 
 ## Verification
 
-The required GitHub Actions job **Windows Rust checks** runs on a standard
-Windows runner without a mouse. Run the same checks locally with
+GitHub Actions runs **Windows Rust checks** and **Linux Rust checks** without
+a mouse. Run the Rust checks locally with
 
 ```powershell
 cargo +stable fmt --check

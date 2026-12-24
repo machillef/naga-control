@@ -231,4 +231,57 @@ mod tests {
         }
         assert!(exchange(|_, _, _, _| Ok(vec![0; 10]), [8, 132, 1, 11], &[]).is_err());
     }
+
+    #[test]
+    fn receiver_button_writes_and_lighting() {
+        for layer in [LIVE, STORED] {
+            let payload = [layer, 11, 0, 1, 1, 5, 0, 0, 0, 0];
+            exchange(
+                |c, i, n, a| {
+                    assert_eq!((c, i, n), (2, 12, 10));
+                    assert_eq!(a, payload);
+                    Ok(vec![])
+                },
+                [8, 4, layer, 11],
+                &payload,
+            )
+            .unwrap();
+        }
+        let effect = [1, 0, 0, 1, 12, 34, 56, 0, 0, 0];
+        let mut calls = vec![];
+        let mut send = |key, body: &[u8]| {
+            exchange(
+                |c, i, n, a| {
+                    assert_eq!(c, 15);
+                    calls.push(i);
+                    let mut reply = match i {
+                        2 | 130 => vec![0, 4],
+                        4 | 132 => vec![1, 4],
+                        _ => panic!("Unexpected lighting command"),
+                    };
+                    if n == 12 {
+                        reply.extend(effect)
+                    } else {
+                        reply.push(85)
+                    }
+                    assert_eq!(reply.len(), n);
+                    assert_eq!(a, if i < 128 { &reply[..] } else { &reply[..2] });
+                    Ok(reply)
+                },
+                key,
+                body,
+            )
+        };
+        send([16, 3, 0, 4], &effect).unwrap();
+        send([16, 5, 1, 4], &[85]).unwrap();
+        assert_eq!(
+            read_light(&mut send, 4).unwrap(),
+            Light {
+                effect,
+                brightness: 85
+            }
+        );
+        assert_eq!(calls, [2, 4, 130, 132]);
+        assert!(exchange(|_, _, _, _| Ok(vec![1, 5, 85]), [16, 133, 1, 4], &[]).is_err());
+    }
 }

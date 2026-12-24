@@ -9,7 +9,15 @@ metadata = json.loads(subprocess.check_output([
     "cargo", "+stable", "metadata", "--locked", "--format-version", "1",
     "--filter-platform", target,
 ]))
-packages = metadata["packages"]
+# Metadata includes optional dependencies that were never compiled.
+messages = subprocess.check_output([
+    "cargo", "+stable", "build", "--release", "--locked", "--message-format=json",
+])
+built = {m["package_id"] for m in map(json.loads, messages.splitlines())
+         if m["reason"] == "compiler-artifact"}
+packages = [p for p in metadata["packages"] if p["id"] in built]
+if built != {p["id"] for p in packages}:
+    raise ValueError("Missing metadata for a compiled dependency")
 root = next(p for p in packages if p["id"] == metadata["resolve"]["root"])
 version = root["version"]
 build = Path(metadata["target_directory"]) / "release"
@@ -42,6 +50,8 @@ for package in sorted(packages, key=lambda p: p["id"]):
         else:
             raise ValueError(f"Missing license for {name}")
         files = [next(Path(p["manifest_path"]).parent for p in packages if p["name"] == source) / "LICENSE"]
+    if name == "hidapi":
+        files.append(directory / "etc/hidapi/LICENSE-bsd.txt")
     if name == "epaint_default_fonts":
         files.extend(sorted((directory / "fonts").glob("*.txt")))
     notices.append(f"{name} {package['version']} ({package['license']})")
