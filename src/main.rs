@@ -152,9 +152,19 @@ fn action(ui: &mut Ui, text: &str) -> bool {
     .clicked()
 }
 fn preset_path(address: u64, zone: usize) -> std::io::Result<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    let root = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
+        })
+        .ok_or_else(|| std::io::Error::other("Missing home directory"))?;
+    #[cfg(windows)]
     let root = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
         .ok_or_else(|| std::io::Error::other("Missing LOCALAPPDATA"))?;
-    Ok(std::path::PathBuf::from(root)
+    Ok(root
         .join("NagaControl")
         .join(format!("{address:012X}-{zone}.rgb")))
 }
@@ -176,11 +186,11 @@ struct Report {
     steps: Vec<(String, f64)>,
     ms: f64,
 }
-fn execute(session: &mut Option<ble::Session>, job: Job) -> Report {
+fn execute(session: &mut ble::Connection, job: Job) -> Report {
     let now = Instant::now();
     let mut steps = vec![];
     let mut partial = None;
-    let state = ble::Session::run(session, job, &mut steps, &mut partial).map_err(|e| {
+    let state = session.run(job, &mut steps, &mut partial).map_err(|e| {
         if e.downcast_ref::<mpsc::RecvTimeoutError>() == Some(&mpsc::RecvTimeoutError::Timeout) {
             "Bluetooth timed out. Wake the mouse and try again.".into()
         } else {
@@ -272,7 +282,7 @@ impl App {
         let worker = self.worker.get_or_insert_with(|| {
             let (sender, work) = mpsc::channel::<Request>();
             std::thread::spawn(move || {
-                let mut session = None;
+                let mut session = ble::Connection::default();
                 while let Ok((job, reply, ctx)) = work.recv() {
                     if reply.send(execute(&mut session, job)).is_err() {
                         break;
@@ -343,6 +353,9 @@ impl App {
         }
         match &r.state {
             Ok(s) => {
+                if cfg!(target_os = "linux") && !s.receiver && matches!(self.tab, 1 | 2) {
+                    self.tab = 0;
+                }
                 if (matches!(edit, Some(Edit::Dpi(..)))
                     || (edit.is_none() && !recovery.is_some_and(|old| self.dpi_dirty(old))))
                     && let Some(t) = s.table
@@ -933,7 +946,7 @@ impl App {
     }
     fn perf(&self, ui: &mut Ui) {
         ui.visuals_mut().extreme_bg_color = TRACK;
-        ui.heading("Bluetooth trace");
+        ui.heading("Connection trace");
         if let Some(r) = &self.last {
             ui.label(format!("Last operation    {:.1} ms", r.ms));
             let failed = r.state.is_err();
@@ -1176,7 +1189,7 @@ impl App {
                         .fill(Color32::from_rgb(73, 160, 133)),
                 );
             } else {
-                ui.colored_label(MUTED, "Bluetooth LE");
+                ui.colored_label(MUTED, "2.4 GHz / BLE");
                 ui.label(if self.pending.is_some() {
                     "Connecting…"
                 } else {
@@ -1217,7 +1230,7 @@ impl App {
         if busy {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Reading settings over Bluetooth LE…");
+                ui.label("Reading mouse settings…");
             });
         } else {
             ui.colored_label(Color32::from_rgb(246, 184, 115), reason);
@@ -1234,12 +1247,12 @@ impl App {
                 (
                     "02",
                     "Check the switch",
-                    "Set the switch underneath the mouse to Bluetooth.",
+                    "Select 2.4 GHz or Bluetooth under the mouse.",
                 ),
                 (
                     "03",
-                    "Check Windows",
-                    "Look for Naga V3 Pro in Bluetooth & devices.",
+                    "Check the connection",
+                    "Plug in the receiver or pair via Bluetooth.",
                 ),
             ]
         } else {
@@ -1247,7 +1260,7 @@ impl App {
                 (
                     "01",
                     "Review the last request",
-                    "Open Performance to see the last Bluetooth operation.",
+                    "Open Performance to see the last device operation.",
                 ),
                 (
                     "02",
@@ -1313,7 +1326,7 @@ impl App {
                             slot: self.slot,
                             edit: None,
                         },
-                        state: Err("Bluetooth worker stopped. Try again to reconnect.".into()),
+                        state: Err("Device worker stopped. Try again to reconnect.".into()),
                         partial: None,
                         steps: Vec::new(),
                         ms: 0.,
@@ -1373,10 +1386,12 @@ impl App {
                                 }
                                 ui.colored_label(
                                     if s.is_some() { MINT } else { MUTED },
-                                    if s.is_some() {
+                                    if s.is_some_and(|s| s.receiver) {
+                                        "Connected via 2.4 GHz"
+                                    } else if s.is_some() {
                                         "Connected via Bluetooth"
                                     } else {
-                                        "Bluetooth LE"
+                                        "2.4 GHz / BLE"
                                     },
                                 );
                             });
@@ -1384,6 +1399,12 @@ impl App {
                         ui.add_space(6.);
                         ui.horizontal(|ui| {
                             for (i, name) in TABS.iter().enumerate() {
+                                if cfg!(target_os = "linux")
+                                    && !s.is_some_and(|s| s.receiver)
+                                    && matches!(i, 1 | 2)
+                                {
+                                    continue;
+                                }
                                 if ui
                                     .selectable_label(
                                         self.tab == i,
@@ -1511,7 +1532,7 @@ impl App {
 }
 fn main() -> eframe::Result {
     if std::env::args().any(|a| a == "--trace") {
-        let mut session = None;
+        let mut session = ble::Connection::default();
         let report = execute(
             &mut session,
             Job {
@@ -1534,7 +1555,28 @@ fn main() -> eframe::Result {
                 .collect::<Vec<_>>()
                 .join("\n")
         );
-        let mut ok = report.state.is_ok();
+        let ok = report.state.is_ok();
+        #[cfg(windows)]
+        let mut ok = ok;
+        if let Ok(state) = &report.state
+            && let Some(table) = state.table
+        {
+            if state.receiver {
+                log.push_str(&format!(
+                    "\n2.4 GHz · Battery {}% · Top {:?}",
+                    state.battery, state.top
+                ));
+            }
+            for i in 0..table.count() {
+                log.push_str(&format!(
+                    "\nStage {} {:?} {}",
+                    i + 1,
+                    table.axes(i),
+                    if table.active() == i { "active" } else { "" }
+                ));
+            }
+        }
+        #[cfg(windows)]
         if ok {
             let warm = execute(
                 &mut session,

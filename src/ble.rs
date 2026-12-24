@@ -5,6 +5,11 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[cfg(target_os = "linux")]
+mod bluez;
+#[cfg(target_os = "linux")]
+pub use bluez::Session;
+#[cfg(windows)]
 use windows::{
     Devices::{
         Bluetooth::{BluetoothLEDevice, GenericAttributeProfile::*},
@@ -15,11 +20,13 @@ use windows::{
     core::GUID,
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+#[cfg(windows)]
 fn bytes(b: &IBuffer) -> windows::core::Result<Vec<u8>> {
     let mut data = vec![0; b.Length()? as usize];
     DataReader::FromBuffer(b)?.ReadBytes(&mut data)?;
     Ok(data)
 }
+#[cfg(windows)]
 fn check(status: GattCommunicationStatus) -> Result<()> {
     if status != GattCommunicationStatus::Success {
         if status == GattCommunicationStatus::Unreachable {
@@ -34,6 +41,7 @@ fn remaining(end: Instant) -> Result<Duration> {
         .ok_or_else(|| mpsc::RecvTimeoutError::Timeout.into())
 }
 
+#[cfg(windows)]
 fn wait_for<T: windows::core::RuntimeType + Send + 'static>(
     end: Instant,
     start: impl FnOnce() -> windows::core::Result<windows_future::IAsyncOperation<T>>,
@@ -53,19 +61,10 @@ fn wait_for<T: windows::core::RuntimeType + Send + 'static>(
     }
 }
 
-fn exchange(
-    end: Instant,
-    tx: &GattCharacteristic,
-    rx: &mpsc::Receiver<Vec<u8>>,
-    key: [u8; 4],
-    payload: &[u8],
-) -> Result<Vec<u8>> {
+fn request_header(key: [u8; 4], payload: &[u8]) -> [u8; 8] {
     static ID: AtomicU8 = AtomicU8::new(48);
     let id = ID.fetch_add(1, Ordering::Relaxed);
-    while rx.try_recv().is_ok() {
-        remaining(end)?;
-    }
-    let header = [
+    [
         id,
         payload.len() as u8,
         0,
@@ -74,7 +73,21 @@ fn exchange(
         key[1],
         key[2],
         key[3],
-    ];
+    ]
+}
+#[cfg(windows)]
+fn exchange(
+    end: Instant,
+    tx: &GattCharacteristic,
+    rx: &mpsc::Receiver<Vec<u8>>,
+    key: [u8; 4],
+    payload: &[u8],
+) -> Result<Vec<u8>> {
+    let header = request_header(key, payload);
+    let id = header[0];
+    while rx.try_recv().is_ok() {
+        remaining(end)?;
+    }
     for part in std::iter::once(header.as_slice()).chain(payload.chunks(20)) {
         let w = DataWriter::new()?;
         w.WriteBytes(part)?;
@@ -84,8 +97,11 @@ fn exchange(
     }
     receive(rx, id, end.min(Instant::now() + Duration::from_secs(3)))
 }
+#[cfg(any(test, windows))]
 fn receive(rx: &mpsc::Receiver<Vec<u8>>, id: u8, end: Instant) -> Result<Vec<u8>> {
-    let next = || -> Result<_> { Ok(rx.recv_timeout(remaining(end)?)?) };
+    receive_packets(id, || Ok(rx.recv_timeout(remaining(end)?)?))
+}
+fn receive_packets(id: u8, mut next: impl FnMut() -> Result<Vec<u8>>) -> Result<Vec<u8>> {
     let len = loop {
         let h = next()?;
         if !matches!(h.len(), 8 | 20) || h[0] != id {
@@ -103,6 +119,7 @@ fn receive(rx: &mpsc::Receiver<Vec<u8>>, id: u8, end: Instant) -> Result<Vec<u8>
     data.truncate(len);
     Ok(data)
 }
+#[cfg(windows)]
 pub struct Session {
     mouse: BluetoothLEDevice,
     _service: GattDeviceService,
@@ -112,11 +129,13 @@ pub struct Session {
     rx: mpsc::Receiver<Vec<u8>>,
     cached: Option<State>,
 }
+#[cfg(windows)]
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.notify.RemoveValueChanged(self.token);
     }
 }
+#[cfg(windows)]
 impl Session {
     fn connect(end: Instant) -> Result<Self> {
         let filter = BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)?;
@@ -268,6 +287,7 @@ pub struct Light {
 #[derive(Clone, Copy, Debug)]
 pub struct State {
     pub address: u64,
+    pub receiver: bool,
     pub battery: u8,
     pub table: Option<Table>,
     pub top: [Binding; 2],
@@ -409,6 +429,7 @@ fn process(
         };
         State {
             address: 0,
+            receiver: false,
             battery,
             table,
             lights,
@@ -567,6 +588,48 @@ impl Table {
         Ok(self)
     }
 }
+mod receiver;
+#[derive(Default)]
+pub struct Connection {
+    bluetooth: Option<Session>,
+    receiver: Option<receiver::Receiver>,
+}
+impl Connection {
+    pub fn run(
+        &mut self,
+        job: Job,
+        trace: &mut Vec<(String, f64)>,
+        partial: &mut Option<Light>,
+    ) -> Result<State> {
+        if job.edit.is_some() {
+            if let Some(link) = self.receiver.as_mut() {
+                let result = link.run(job, trace, partial);
+                if result.is_err() {
+                    self.receiver = None;
+                }
+                return result;
+            }
+            return Session::run(&mut self.bluetooth, job, trace, partial);
+        }
+        self.receiver = None;
+        let failure = match receiver::Receiver::open() {
+            Ok(Some(mut link)) => match link.run(job, trace, partial) {
+                Ok(s) => {
+                    self.receiver = Some(link);
+                    self.bluetooth = None;
+                    return Ok(s);
+                }
+                Err(e) => Some(e),
+            },
+            Ok(None) => None,
+            Err(e) => Some(e),
+        };
+        Session::run(&mut self.bluetooth, job, trace, partial).map_err(|e| match failure {
+            Some(err) => format!("2.4 GHz: {err} Bluetooth: {e}").into(),
+            None => e,
+        })
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,7 +675,7 @@ mod integration {
         }; 3];
         let mut block = [[6, 1, 1, 0, 0, 0, 0]; 2];
         let mut dpi = tests::REPORT;
-        process(Job { slot: 11, edit }, None, &mut None, |key, body| {
+        let mut state = process(Job { slot: 11, edit }, None, &mut None, |key, body| {
             let zone = ZONES.iter().position(|&led| led == key[3]);
             Ok(match key {
                 [5, 129, 0, 1] => vec![155],
@@ -655,7 +718,9 @@ mod integration {
                 }
                 _ => panic!("Unexpected command {key:?}"),
             })
-        })
+        })?;
+        state.receiver = true;
+        Ok(state)
     }
     #[test]
     fn dpi_roundtrip() {
@@ -864,7 +929,7 @@ mod integration {
         let ctx = eframe::egui::Context::default();
         crate::style(&ctx);
         let frame = ctx.run(Default::default(), |ctx| app.draw(ctx));
-        assert!(frame.shapes.iter().any(|item|matches!(&item.shape,eframe::egui::Shape::Text(t) if t.galley.text().contains("Bluetooth worker stopped"))));
+        assert!(frame.shapes.iter().any(|item|matches!(&item.shape,eframe::egui::Shape::Text(t) if t.galley.text().contains("Device worker stopped"))));
         assert!(app.pending.is_none() && app.worker.is_none());
     }
     #[test]
@@ -965,6 +1030,7 @@ mod integration {
         assert!(app.message.contains("cannot be saved"));
     }
     #[test]
+    #[cfg(windows)]
     fn deadline_bounds_winrt_and_queued_notifications() {
         use windows_future::IAsyncOperation;
         let (release, blocked) = mpsc::channel();

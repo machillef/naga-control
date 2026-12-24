@@ -1,8 +1,15 @@
 # Naga Control
 
-Configure one paired Razer Naga V3 Pro on Windows over Bluetooth LE
-(`068E:00E9`). Naga Control is an independent project. It works without
-Synapse, a receiver, a cable or administrator privileges.
+Configure one Razer Naga V3 Pro on Windows or Linux. On refresh the app
+tries the 2.4 GHz receiver (1532:00E8, HID interface 3), then paired Bluetooth
+LE (068E:00E9). Edits stay on the connection that loaded the settings.
+Wake the mouse and refresh after switching modes.
+
+The receiver supports battery, DPI stages, buttons and lighting on both
+platforms. Bluetooth on Linux uses BlueZ and supports battery and DPI only.
+The receiver and Bluetooth have separate local lighting presets. Receiver
+reads were checked on Windows. Receiver writes and Linux hardware still
+need physical verification. The existing v0.1.0 download is Bluetooth-only.
 
 ## Download
 
@@ -15,13 +22,35 @@ extracted folder. The executable is unsigned.
 ## Build and run
 
 Install stable [Rust for Windows](https://rustup.rs/) (1.88 or later) with the MSVC toolchain,
-Visual Studio C++ Build Tools and a Windows SDK. Pair the mouse in Windows,
-select Bluetooth mode and wake it. From the repository root, run in PowerShell
+Visual Studio C++ Build Tools and a Windows SDK. Plug in the receiver or pair the mouse over Bluetooth. From the repository root, run in PowerShell
 
 ```powershell
 cargo build --locked --release
 .\target\release\naga-control.exe
 ```
+
+### Linux and Omarchy
+
+Install Rust 1.88 or later, a C/C++ toolchain, pkg-config and the desktop
+OpenGL and X11 or Wayland libraries. For Bluetooth, connect with BlueZ first.
+Build with `cargo build --locked --release` and run `target/release/naga-control`.
+For a read-only check, add `--trace` and inspect `naga-trace.txt`.
+
+If access to the receiver is denied, put these two lines in
+`/etc/udev/rules.d/70-naga-control.rules` on a systemd desktop.
+
+```udev
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="00e8", ENV{.NAGA_RECEIVER}="1"
+SUBSYSTEM=="hidraw", ENV{.NAGA_RECEIVER}=="1", ATTRS{bInterfaceNumber}=="03", TAG+="uaccess"
+```
+
+Run `sudo udevadm control --reload-rules`, then reconnect the receiver.
+Run the app as your desktop user. Presets use `$XDG_DATA_HOME/NagaControl`
+or `~/.local/share/NagaControl`. On Omarchy, try
+`env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET target/release/naga-control`
+if the native Wayland window freezes.
+
+### Connecting
 
 Run one instance at a time. Close other mouse configuration tools before
 connecting. If the mouse is asleep, wake it and select **Refresh**.
@@ -49,7 +78,7 @@ discard the edits.
   replays presets. Wave presets retain direction and speed. Older five-byte
   files load with the original defaults. If local saving fails, use **Retry save**
   in that zone before closing the app. It saves the last verified effect to
-  disk without sending another Bluetooth command. Use **Retry local saves** on any tab
+  disk without sending another device command. Use **Retry local saves** on any tab
   to retry all pending files, even while disconnected. Effects such as Pulse
   cannot be saved locally. Older development builds cannot read new presets.
   A verified preset belongs to the zone you applied it to. Changes to other
@@ -66,7 +95,7 @@ discard the edits.
   and live mappings before and after writing. Hover over **Live only** to
   see a different stored action. **Undo last change** restores both previous
   values for the last individual remap in this session.
-- **Performance** shows Bluetooth configuration times. These timings do not
+- **Performance** shows device configuration times. These timings do not
   measure pointer latency or polling rate. **Copy trace** copies the last
   operation to the clipboard.
 
@@ -78,8 +107,8 @@ zoom and Ctrl+0 to reset.
 
 ## Verification
 
-The required GitHub Actions job **Windows Rust checks** runs on a standard
-Windows runner without a mouse. Run the same checks locally with
+GitHub Actions runs **Windows Rust checks** and **Linux Rust checks** without
+a mouse. Run the Rust checks locally with
 
 ```powershell
 cargo +stable fmt --check

@@ -33,7 +33,6 @@ jobs:
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --locked --release --all-targets -- -D warnings
       - run: cargo +stable test --locked --release
-      - run: cargo +stable build --locked --release
       - name: Package and verify Windows x64
         run: python -I .github/package.py
       - name: Upload verified package
@@ -47,3 +46,17 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  linux:
+    name: Linux Rust checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: cargo +stable clippy --locked --release --all-targets -- -D warnings
+      - run: cargo +stable test --locked --release
+      - run: cargo +stable build --locked --release
