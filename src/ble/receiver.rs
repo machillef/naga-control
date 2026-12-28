@@ -117,6 +117,15 @@ fn exchange(
 ) -> Result<Vec<u8>> {
     match key {
         [5, 129, 0, 1] => Ok(vec![report(7, 128, 2, &[])?[1]]),
+        [5, 132, 0, 0] => {
+            let r = report(7, 0x83, 2, &[])?;
+            Ok(vec![r[1], r[0]])
+        }
+        [5, 4, 0, 0] => {
+            let seconds = body.try_into().map(u16::from_le_bytes)?;
+            report(7, 0x03, 2, &seconds.to_be_bytes())?;
+            Ok(vec![])
+        }
         [11, 132, 1, 0] => {
             let mut t = report(4, 134, 38, &[1])?;
             if t.remove(0) != 1 {
@@ -174,6 +183,29 @@ fn exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receiver_sleep_timer_big_endian() {
+        let read = exchange(
+            |c, i, n, a| {
+                assert_eq!((c, i, n, a), (7, 0x83, 2, &[][..]));
+                Ok(vec![0x01, 0x2c])
+            },
+            [5, 132, 0, 0],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(read, [0x2c, 0x01]);
+        exchange(
+            |c, i, n, a| {
+                assert_eq!((c, i, n, a), (7, 0x03, 2, &[0x03, 0x84][..]));
+                Ok(vec![])
+            },
+            [5, 4, 0, 0],
+            &900u16.to_le_bytes(),
+        )
+        .unwrap();
+    }
 
     #[test]
     fn receiver_dpi_roundtrip() {

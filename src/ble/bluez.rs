@@ -131,8 +131,8 @@ impl Session {
         partial: &mut Option<Light>,
     ) -> Result<State> {
         let end = Instant::now() + Duration::from_secs(15);
-        if !matches!(job.edit, None | Some(Edit::Dpi(..))) {
-            return Err("Only DPI is supported on Linux".into());
+        if !matches!(job.edit, None | Some(Edit::Dpi(..) | Edit::Sleep(..))) {
+            return Err("Only DPI and sleep timer edits are supported on Linux".into());
         }
         if job.edit.is_some() && session.is_none() {
             return Err("Refresh before changing settings.".into());
@@ -146,6 +146,8 @@ impl Session {
             let result = link.exchange(end, key, body);
             let label = match key {
                 [5, 129, ..] => "Battery",
+                [5, 132, ..] => "Sleep timer",
+                [5, 4, ..] => "Save sleep timer",
                 [11, 132, ..] => "DPI stages",
                 _ => "Save DPI",
             };
@@ -170,8 +172,9 @@ impl Session {
             Ok(State {
                 address: link.address,
                 receiver: false,
-                table: Some(table),
                 battery: ((raw as u16 * 100 + 127) / 255) as u8,
+                sleep_minutes: read_sleep(&mut send).ok(),
+                table: Some(table),
                 lights: [Light {
                     effect: [0; 10],
                     brightness: 0,
