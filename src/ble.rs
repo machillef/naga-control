@@ -228,6 +228,8 @@ impl Session {
             trace.push((
                 match key {
                     [5, 129, ..] => "Battery".into(),
+                    [5, 132, ..] => "Sleep timer".into(),
+                    [5, 4, ..] => "Save sleep timer".into(),
                     [11, 132, ..] => "DPI stages".into(),
                     [11, 4, ..] => "Save DPI".into(),
                     [8, 132, ..] => format!("Button {}", key[3]),
@@ -289,6 +291,7 @@ pub struct State {
     pub address: u64,
     pub receiver: bool,
     pub battery: u8,
+    pub sleep_minutes: Option<u16>,
     pub table: Option<Table>,
     pub top: [Binding; 2],
     pub lights: [Light; 3],
@@ -297,6 +300,7 @@ pub struct State {
 #[derive(Clone, Copy, Debug)]
 pub enum Edit {
     Dpi(Table, Table),
+    Sleep(u16, u16),
     Select,
     Pair([Binding; 2], [[u8; 7]; 2]),
     Rgb(usize, Light, Light),
@@ -398,6 +402,16 @@ fn read_light(send: &mut SendPacket, led: u8) -> Result<Light> {
         .map_err(|_| "Unexpected brightness")?;
     Ok(Light { effect, brightness })
 }
+fn read_sleep(send: &mut SendPacket) -> Result<u16> {
+    let bytes = send([5, 0x84, 0, 0], &[])?
+        .try_into()
+        .map_err(|_| "Invalid sleep timer report")?;
+    let seconds = u16::from_le_bytes(bytes);
+    if !(60..=900).contains(&seconds) || !seconds.is_multiple_of(60) {
+        return Err("Unsupported sleep timer".into());
+    }
+    Ok(seconds / 60)
+}
 fn process(
     job: Job,
     cache: Option<State>,
@@ -431,6 +445,7 @@ fn process(
             address: 0,
             receiver: false,
             battery,
+            sleep_minutes: read_sleep(&mut send).ok(),
             table,
             lights,
             top,
@@ -441,6 +456,21 @@ fn process(
         None => {}
         Some(Edit::Select) => {
             s.binding = binding(&mut send, slot)?;
+        }
+        Some(Edit::Sleep(old, new)) => {
+            if !(1..=15).contains(&new) {
+                return Err("Choose a sleep timer from 1 to 15 minutes.".into());
+            }
+            if s.sleep_minutes != Some(old) || read_sleep(&mut send)? != old {
+                return Err("Sleep timer changed. Refresh first.".into());
+            }
+            if old != new {
+                send([5, 4, 0, 0], &(new * 60).to_le_bytes())?;
+                if read_sleep(&mut send)? != new {
+                    return Err("Sleep timer verification failed. Refresh before retrying.".into());
+                }
+            }
+            s.sleep_minutes = Some(new);
         }
         Some(Edit::Dpi(old, new)) => {
             let live = Table::parse(&send([11, 132, 1, 0], &[])?)?;
@@ -675,10 +705,19 @@ mod integration {
         }; 3];
         let mut block = [[6, 1, 1, 0, 0, 0, 0]; 2];
         let mut dpi = tests::REPORT;
+        let mut sleep = vec![0x2c, 1];
         let mut state = process(Job { slot: 11, edit }, None, &mut None, |key, body| {
             let zone = ZONES.iter().position(|&led| led == key[3]);
             Ok(match key {
                 [5, 129, 0, 1] => vec![155],
+                [5, 0x84, 0, 0] => sleep.clone(),
+                [5, 4, 0, 0] => {
+                    assert_eq!(body, [0x84, 0x03]);
+                    if !ignore {
+                        sleep = body.to_vec();
+                    }
+                    vec![]
+                }
                 [8, 132, 0 | 1, 12] => vec![12, 0, 6, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 [11, 132, 1, 0] => dpi.to_vec(),
                 [11, 4, 1, 0] => {
@@ -721,6 +760,28 @@ mod integration {
         })?;
         state.receiver = true;
         Ok(state)
+    }
+    #[test]
+    fn sleep_timer_checks_live_value_and_verifies_seconds() {
+        let state = emulate(None, false).unwrap();
+        assert_eq!(state.sleep_minutes, Some(5));
+        let edit = Some(Edit::Sleep(5, 15));
+        assert_eq!(emulate(edit, false).unwrap().sleep_minutes, Some(15));
+        assert!(emulate(edit, true).is_err());
+        for minutes in [0, 15, 16] {
+            let job = Job {
+                slot: 11,
+                edit: Some(Edit::Sleep(5, minutes)),
+            };
+            assert!(
+                process(job, Some(state), &mut None, |key, body| {
+                    assert_eq!(key, [5, 0x84, 0, 0]);
+                    assert!(body.is_empty());
+                    Ok(60u16.to_le_bytes().to_vec())
+                })
+                .is_err()
+            );
+        }
     }
     #[test]
     fn dpi_roundtrip() {
@@ -944,6 +1005,9 @@ mod integration {
             ms: 0.,
         };
         app.accept(report(Ok(s), None));
+        app.sleep_draft = Some(15);
+        app.sleep_original = Some(5);
+        assert!(app.dirty(s));
         app.dpi[0][0] = "1300".into();
         app.drafts[0].brightness ^= 1;
         let draft = app.drafts[0];
@@ -952,6 +1016,20 @@ mod integration {
         app.accept(report(Ok(s), None));
         assert!(app.last.as_ref().unwrap().state.is_err());
         s.address = 0;
+        s.sleep_minutes = Some(10);
+        app.accept(report(Ok(s), None));
+        assert!(app.last.as_ref().unwrap().state.is_err());
+        s.sleep_minutes = None;
+        app.accept(report(Ok(s), None));
+        assert!(app.last.as_ref().unwrap().state.is_ok());
+        assert_eq!(app.sleep_draft, Some(15));
+        s.sleep_minutes = Some(10);
+        app.accept(report(Ok(s), None));
+        assert!(app.last.as_ref().unwrap().state.is_err());
+        s.sleep_minutes = Some(5);
+        app.accept(report(Ok(s), None));
+        assert!(app.last.as_ref().unwrap().state.is_ok());
+        assert_eq!(app.sleep_draft, Some(15));
         s.lights[0].brightness ^= 2;
         app.accept(report(Ok(s), None));
         assert!(app.last.as_ref().unwrap().state.is_err());
@@ -959,6 +1037,10 @@ mod integration {
         s.lights[1].brightness ^= 1;
         app.accept(report(Ok(s), None));
         assert!(app.last.as_ref().unwrap().state.is_ok());
+        assert_eq!(app.sleep_draft, Some(15));
+        s.sleep_minutes = Some(15);
+        app.accept(report(Ok(s), Some(Edit::Sleep(5, 15))));
+        assert_eq!(app.sleep_draft, None);
         assert_eq!(app.dpi[0][0], "1300");
         assert_eq!(app.drafts[0], draft);
         assert_eq!(app.drafts[1], s.lights[1]);
@@ -1165,9 +1247,11 @@ mod integration {
         assert_eq!(app.drafts[1].brightness, 43);
         assert_eq!(app.dpi[0][0], "1234");
         assert!(app.dirty(s));
+        app.sleep_draft = Some(15);
+        assert!(app.dirty(s));
     }
     #[test]
-    fn preview_and_dpi_controls_only_queue_explicit_apply() {
+    fn controls_only_queue_explicit_apply() {
         use eframe::egui::*;
         let ctx = Context::default();
         crate::style(&ctx);
@@ -1239,6 +1323,15 @@ mod integration {
         click(&mut app, 417., 496.);
         let (job, _, _) = jobs.try_recv().unwrap();
         assert!(matches!(job.edit,Some(Edit::Dpi(_,next)) if next.axes(0)==axes));
+
+        app.pending = None;
+        app.tab = 4;
+        click(&mut app, 790., 298.);
+        assert_eq!(app.sleep_draft, Some(15));
+        assert!(jobs.try_recv().is_err());
+        click(&mut app, 417., 496.);
+        let (job, _, _) = jobs.try_recv().unwrap();
+        assert!(matches!(job.edit, Some(Edit::Sleep(5, 15))));
     }
     #[test]
     fn close_guards_lighting_and_pending_save_keeps_load_available() {
@@ -1331,7 +1424,7 @@ mod integration {
             .collect(),
             ms: 459.,
         });
-        for tab in 0..4 {
+        for tab in 0..crate::TABS.len() {
             app.tab = tab;
             let rect = Rect::from_min_size(Pos2::ZERO, vec2(900., 630.));
             let frame = ctx.run(

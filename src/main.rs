@@ -15,7 +15,7 @@ const TRACK: Color32 = Color32::from_rgb(58, 71, 88);
 const MUTED: Color32 = Color32::from_rgb(155, 170, 187);
 const TEXT: Color32 = Color32::from_rgb(232, 239, 246);
 const ZONES: [&str; 3] = ["Wheel", "Logo", "Side panel"];
-const TABS: [&str; 4] = ["Sensitivity", "Lighting", "Buttons", "Performance"];
+const TABS: [&str; 5] = ["Sensitivity", "Lighting", "Buttons", "Performance", "Power"];
 const KEYS: [&str; 66] = [
     "A",
     "B",
@@ -225,6 +225,8 @@ struct App {
     dpi: [[String; 2]; 5],
     selected: usize,
     advanced_dpi: bool,
+    sleep_draft: Option<u16>,
+    sleep_original: Option<u16>,
     linked: [bool; 5],
     drafts: [Light; 3],
     unsaved: std::collections::BTreeMap<(u64, usize), Light>,
@@ -253,6 +255,8 @@ impl Default for App {
             dpi: Default::default(),
             selected: 0,
             advanced_dpi: false,
+            sleep_draft: None,
+            sleep_original: None,
             linked: [true; 5],
             colors: [[105, 240, 183]; 3],
             drafts: [Light {
@@ -322,6 +326,7 @@ impl App {
     }
     fn dirty(&self, s: State) -> bool {
         self.mapping_dirty
+            || self.sleep_draft.is_some()
             || self
                 .drafts
                 .iter()
@@ -344,6 +349,12 @@ impl App {
             && (old.address != fresh.address
                 || (self.dpi_dirty(old) && old.table != fresh.table)
                 || (self.mapping_dirty && old.binding != fresh.binding)
+                || (self.sleep_draft.is_some()
+                    && self
+                        .sleep_original
+                        .or(old.sleep_minutes)
+                        .zip(fresh.sleep_minutes)
+                        .is_some_and(|(old, fresh)| old != fresh))
                 || (0..3).any(|i| {
                     !self.drafts[i].equivalent(&old.lights[i])
                         && !old.lights[i].equivalent(&fresh.lights[i])
@@ -353,6 +364,10 @@ impl App {
         }
         match &r.state {
             Ok(s) => {
+                if matches!(edit, Some(Edit::Sleep(..))) || self.baseline.is_none() {
+                    self.sleep_draft = None;
+                    self.sleep_original = None;
+                }
                 if cfg!(target_os = "linux") && !s.receiver && matches!(self.tab, 1 | 2) {
                     self.tab = 0;
                 }
@@ -379,7 +394,7 @@ impl App {
                         }
                     }
                 }
-                if !matches!(edit, Some(Edit::Dpi(..) | Edit::Rgb(..)))
+                if !matches!(edit, Some(Edit::Dpi(..) | Edit::Rgb(..) | Edit::Sleep(..)))
                     && !(recovery.is_some() && self.mapping_dirty)
                 {
                     self.reset_mapping(s.binding.live);
@@ -441,6 +456,69 @@ impl App {
         self.dpi[i]
             .each_ref()
             .map(|v| v.trim().parse().unwrap_or(0))
+    }
+    fn power(&mut self, ui: &mut Ui, s: State) {
+        ui.heading("Power management");
+        let Some(current) = s.sleep_minutes else {
+            ui.colored_label(
+                MUTED,
+                "Sleep timer unavailable. Wake the mouse and refresh.",
+            );
+            return;
+        };
+        let mut minutes = self.sleep_draft.unwrap_or(current);
+        ui.colored_label(MUTED, "Choose how long the mouse stays awake when idle.");
+        ui.add_space(15.);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Sleep after").font(heading(18.)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{minutes} min"))
+                        .font(heading(24.))
+                        .color(MINT),
+                );
+            });
+        });
+        ui.spacing_mut().slider_width = ui.available_width();
+        ui.add(
+            Slider::new(&mut minutes, 1..=15)
+                .show_value(false)
+                .trailing_fill(true),
+        );
+        ui.columns(4, |columns| {
+            for (column, n) in columns.iter_mut().zip([1, 5, 10, 15]) {
+                let preset = Button::new(format!("{n} min")).selected(minutes == n);
+                if column
+                    .add_sized([column.available_width(), 32.], preset)
+                    .clicked()
+                {
+                    minutes = n;
+                }
+            }
+        });
+        if minutes == current {
+            self.sleep_draft = None;
+            self.sleep_original = None;
+        } else {
+            self.sleep_draft = Some(minutes);
+            self.sleep_original = Some(self.sleep_original.unwrap_or(current));
+        }
+        ui.add_space(12.);
+        ui.colored_label(MUTED, "Longer timers reduce wake-ups and use more battery.");
+        footer(ui);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled_ui(self.sleep_draft.is_some(), |ui| action(ui, "Apply timer"))
+                .inner
+            {
+                self.request(ui.ctx(), Some(Edit::Sleep(current, minutes)));
+            }
+            if minutes == current {
+                ui.colored_label(MUTED, format!("On mouse  ·  {current} min"));
+            } else {
+                ui.colored_label(MINT, format!("{current} min → {minutes} min"));
+            }
+        });
     }
     fn sensitivity(&mut self, ui: &mut Ui, s: State) {
         ui.heading("DPI stages");
@@ -1443,7 +1521,8 @@ impl App {
                                         {
                                             0 => self.sensitivity(ui, s),
                                             1 => self.lighting(ui, s),
-                                            _ => self.buttons(ui, s),
+                                            2 => self.buttons(ui, s),
+                                            _ => self.power(ui, s),
                                         });
                                     } else {
                                         self.connection_panel(ui);
@@ -1555,6 +1634,11 @@ fn main() -> eframe::Result {
                 .collect::<Vec<_>>()
                 .join("\n")
         );
+        if let Ok(state) = &report.state
+            && let Some(minutes) = state.sleep_minutes
+        {
+            log.push_str(&format!("\nSleep timer: {minutes} min"));
+        }
         let ok = report.state.is_ok();
         #[cfg(windows)]
         let mut ok = ok;

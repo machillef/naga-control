@@ -5,11 +5,12 @@ tries the 2.4 GHz receiver (1532:00E8, HID interface 3), then paired Bluetooth
 LE (068E:00E9). Edits stay on the connection that loaded the settings.
 Wake the mouse and refresh after switching modes.
 
-The receiver supports battery, DPI stages, buttons and lighting on both
-platforms. Bluetooth on Linux uses BlueZ and supports battery and DPI only.
-The receiver and Bluetooth have separate local lighting presets. Receiver
-reads were checked on Windows. Receiver writes and Linux hardware still
-need physical verification. The existing v0.1.0 download is Bluetooth-only.
+The receiver supports battery, DPI stages, buttons, lighting and the sleep
+timer on both platforms. Bluetooth on Linux uses BlueZ and supports battery,
+DPI and the sleep timer only. The receiver and Bluetooth have separate local
+lighting presets. Receiver reads were checked on Windows and Linux. Sleep
+timer writes were checked on Linux; other receiver writes still need physical
+verification. The existing v0.1.0 download is Bluetooth-only.
 
 ## Download
 
@@ -68,6 +69,9 @@ discard the edits.
   that will become active when you select **Apply DPI**. Mint numbers show
   edits. For independent X and Y values, open **Advanced** and clear **Link**.
   Applying saves all edited stages together.
+- **Power** shows the current sleep timer. Select 1 to 15 minutes of inactivity
+  and choose **Apply timer**. The app checks the current value before writing
+  and reads it back to verify the change. This affects the mouse alone.
 - **Lighting** lets you select the wheel, logo or side panel in the top view.
   The preview stays local until you select **Apply lighting**. A dot marks
   each edited zone. Apply saves the selected zone. Some effects affect all
