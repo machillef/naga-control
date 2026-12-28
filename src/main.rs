@@ -347,7 +347,11 @@ impl App {
             && (old.address != fresh.address
                 || (self.dpi_dirty(old) && old.table != fresh.table)
                 || (self.mapping_dirty && old.binding != fresh.binding)
-                || (self.sleep_draft.is_some() && old.sleep_minutes != fresh.sleep_minutes)
+                || (self.sleep_draft.is_some()
+                    && old
+                        .sleep_minutes
+                        .zip(fresh.sleep_minutes)
+                        .is_some_and(|(old, fresh)| old != fresh))
                 || (0..3).any(|i| {
                     !self.drafts[i].equivalent(&old.lights[i])
                         && !old.lights[i].equivalent(&fresh.lights[i])
