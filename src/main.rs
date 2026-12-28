@@ -226,6 +226,7 @@ struct App {
     selected: usize,
     advanced_dpi: bool,
     sleep_draft: Option<u16>,
+    sleep_original: Option<u16>,
     linked: [bool; 5],
     drafts: [Light; 3],
     unsaved: std::collections::BTreeMap<(u64, usize), Light>,
@@ -255,6 +256,7 @@ impl Default for App {
             selected: 0,
             advanced_dpi: false,
             sleep_draft: None,
+            sleep_original: None,
             linked: [true; 5],
             colors: [[105, 240, 183]; 3],
             drafts: [Light {
@@ -348,8 +350,9 @@ impl App {
                 || (self.dpi_dirty(old) && old.table != fresh.table)
                 || (self.mapping_dirty && old.binding != fresh.binding)
                 || (self.sleep_draft.is_some()
-                    && old
-                        .sleep_minutes
+                    && self
+                        .sleep_original
+                        .or(old.sleep_minutes)
                         .zip(fresh.sleep_minutes)
                         .is_some_and(|(old, fresh)| old != fresh))
                 || (0..3).any(|i| {
@@ -363,6 +366,7 @@ impl App {
             Ok(s) => {
                 if matches!(edit, Some(Edit::Sleep(..))) || self.baseline.is_none() {
                     self.sleep_draft = None;
+                    self.sleep_original = None;
                 }
                 if cfg!(target_os = "linux") && !s.receiver && matches!(self.tab, 1 | 2) {
                     self.tab = 0;
@@ -492,7 +496,13 @@ impl App {
                 }
             }
         });
-        self.sleep_draft = (minutes != current).then_some(minutes);
+        if minutes == current {
+            self.sleep_draft = None;
+            self.sleep_original = None;
+        } else {
+            self.sleep_draft = Some(minutes);
+            self.sleep_original = Some(self.sleep_original.unwrap_or(current));
+        }
         ui.add_space(12.);
         ui.colored_label(MUTED, "Longer timers reduce wake-ups and use more battery.");
         footer(ui);

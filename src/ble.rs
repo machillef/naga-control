@@ -1006,6 +1006,7 @@ mod integration {
         };
         app.accept(report(Ok(s), None));
         app.sleep_draft = Some(15);
+        app.sleep_original = Some(5);
         assert!(app.dirty(s));
         app.dpi[0][0] = "1300".into();
         app.drafts[0].brightness ^= 1;
@@ -1022,6 +1023,9 @@ mod integration {
         app.accept(report(Ok(s), None));
         assert!(app.last.as_ref().unwrap().state.is_ok());
         assert_eq!(app.sleep_draft, Some(15));
+        s.sleep_minutes = Some(10);
+        app.accept(report(Ok(s), None));
+        assert!(app.last.as_ref().unwrap().state.is_err());
         s.sleep_minutes = Some(5);
         app.accept(report(Ok(s), None));
         assert!(app.last.as_ref().unwrap().state.is_ok());
