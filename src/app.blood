@@ -1,0 +1,298 @@
+namespace naga
+
+const TABS: [str; 5] = ["Sensitivity","Lighting","Buttons","Performance","Power"]
+const ZONE_NAMES: [str; 3] = ["Wheel","Logo","Side panel"]
+const ACTION_NAMES: [str; 5] = ["Back","Forward","DPI up","DPI down","Middle click"]
+const KEYS: [str; 66] = ["A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z","1","2","3","4","5","6","7","8","9","0","Enter","Esc","Backspace","Tab","Space","-","=","[","]","Backslash","Non-US #",";","Quote","Grave",",",".","/","Caps Lock","F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12"]
+const SLOTS: [u8; 23] = [11,12,3,4,5,64,65,66,67,68,69,70,71,72,73,74,75,80,81,82,83,84,85]
+
+fn slot_name(s: u8) -> str {
+    match s {
+        11 => "Top front", 12 => "Top rear", 3 => "Wheel", 4 => "Back", 5 => "Forward"
+        _ => if s >= 80 { "6-side · ${s - 79}" } else { "12-side · ${s - 63}" }
+    }
+}
+fn keyboard(b: [u8; 7]) -> bool {
+    b[0] == 2 && (b[1] == 1 || b[1] == 2) && b[2] <= 7 && b[3] >= 4 && b[3] <= 69 && b[4] == 0 && b[5] == 0 && b[6] == 0
+}
+fn describe(b: [u8; 7]) -> str {
+    for i in 0..5 { if ACTIONS[i] == b { return ACTION_NAMES[i] } }
+    if keyboard(b) {
+        let s = ""
+        for i in 0..3 { if (b[2].to_u64() & (1u64 << i)) != 0 { s.push(["Ctrl + ","Shift + ","Alt + "][i]) } }
+        s.push(KEYS[b[3].to_u64() - 4])
+        return move s
+    }
+    if b[0] == 1 && b[1] == 1 { return "Mouse ${b[2]}" }
+    "Custom (${b[0]}, ${b[1]}, ${b[2]}, ${b[3]})"
+}
+enum Msg {
+    Tab(u64), Theme, Refresh, Retry, Close, Discard, Cancel, Copy, Zoom(i64)
+    Stage(u64), Dpi(u64,u64,str), Advanced, Link(u64), ApplyDpi, Revert
+    Zone(u64), Effect(u8), Channel(u64,u8), Color(u32), ApplyLight, Load, Save
+    Slot(u8), Action(u64), Key(u64), Mod(u8), ApplyMapping, Undo, Pair(bool)
+    Timer(u64), ApplyTimer
+    Keys, AdoptLive
+}
+@derive(Copy)
+struct Undo { id: u64, slot: u8, before: Binding, after: Binding }
+@derive(Copy)
+struct Pending { id: u64, zone: u64, light: Light }
+struct App {
+    messages: Vec<Msg> = []
+    keys: bool = false
+    demo: bool = false
+    p: Palette = Palette {}
+    follow: bool = true
+    force_sync: bool = false
+    reduced: bool = false
+    tab: u64 = 0
+    zoom: i64 = 1000
+    mouse: Mouse = Mouse {}
+    online: bool = false
+    busy: bool = false
+    queued: Option<Job> = .None
+    preserve: bool = false
+    conflict: bool = false
+    closing: bool = false
+    confirm_refresh: bool = false
+    discarded: bool = false
+    copy: bool = false
+    status: str = ""
+    log: str = ""
+    steps: Vec<Step> = []
+    ms: u64 = 0
+    table: Table = Table {}
+    fields: Vec<str> = Vec.filled(10, "")
+    linked: [bool; 5] = [true; 5]
+    advanced: bool = false
+    minutes: u64 = 0
+    lights: [Light; 3] = [Light {}; 3]
+    colors: [[u8; 3]; 3] = [[105,240,183]; 3]
+    zone: u64 = 0
+    binding: Binding = Binding {}
+    undo: Option<Undo> = .None
+    undoing: bool = false
+    pending: Vec<Pending> = []
+    anim: Motion = Motion {}
+    photos: [ui.ImageId; 2] = [ui.ImageId.none(); 2]
+}
+
+fn App.set_table(mut a: App, t: Table) {
+    a.table = t
+    for i in 0..t.count() {
+        for j in 0..2 { a.fields[2 * i + j] = "${t.axis(i,j)}" }
+        a.linked[i] = t.axis(i,0) == t.axis(i,1)
+        if !a.linked[i] { a.advanced = true }
+    }
+}
+fn App.valid(a: App) -> bool {
+    for i in 0..a.table.count() {
+        for j in 0..2 {
+            if (a.fields[2 * i + j].parse_u64() ?? 0) != a.table.axis(i,j) { return false }
+        }
+    }
+    true
+}
+fn App.dirty(a: App) -> bool {
+    if a.table != a.mouse.table || !a.valid() || a.binding != a.mouse.binding || a.minutes != a.mouse.minutes { return true }
+    for i in 0..3 { if !a.lights[i].same(a.mouse.lights[i]) { return true } }
+    false
+}
+fn App.matches(a: App, fresh: Mouse) -> bool {
+    let old = a.mouse
+    if old.address != fresh.address || old.mode != fresh.mode { return false }
+    if (a.table != old.table || !a.valid()) && old.table != fresh.table { return false }
+    if a.minutes != old.minutes && old.minutes != fresh.minutes { return false }
+    if a.binding != old.binding && (fresh.slot != old.slot || fresh.binding != old.binding) { return false }
+    for i in 0..3 {
+        if !a.lights[i].same(old.lights[i]) && !old.lights[i].same(fresh.lights[i]) { return false }
+    }
+    true
+}
+fn App.targets(mut a: App) {
+    a.anim.target(0, a.mouse.battery.to_f32() / 100.0)
+    for i in 0..5 {
+        let x = if i < a.table.count() { dpi_ratio(a.table.axis(i,0)) } else { 0.0 }
+        a.anim.target(1 + i, x)
+    }
+    a.anim.target(6, a.minutes.to_f32() / 15.0)
+    if a.reduced { a.anim.settle() }
+}
+// A logarithmic scale keeps the commonly used low sensitivities easy to pick.
+fn dpi_ratio(x: u64) -> f32 { (std.num.max(100,x).to_f32() / 100.0).ln() / 500.0f32.ln() }
+fn App.queue(mut a: App, edit: Edit) {
+    if a.busy || (!a.online && !(edit is .Refresh)) { return }
+    a.queued = .Some(Job { base: a.mouse, edit })
+    a.busy = true
+    a.status = ""
+}
+fn App.can_undo(a: App) -> bool {
+    a.undo is .Some(u) && u.id == a.mouse.address && u.slot == a.mouse.slot && u.after == a.mouse.binding && a.binding == u.after
+}
+fn App.exit_ready(a: App) -> bool {
+    a.closing && !a.busy && (a.discarded || (a.pending.len() == 0 && !a.dirty()))
+}
+fn App.change(mut a: App, move m: Msg) needs { std.sys.Fs, std.sys.Env } {
+    if m is .Close { a.closing = true; a.confirm_refresh = false; return }
+    if m is .Cancel { a.closing = false; a.confirm_refresh = false; return }
+    if a.closing || a.confirm_refresh {
+        if a.busy { return }
+        if m is .Save { a.retry_saves() }
+        if m is .Discard {
+            if a.closing { a.pending = []; a.discarded = true }
+            else { a.preserve = false; a.confirm_refresh = false; a.queue(.Refresh) }
+        }
+        return
+    }
+    if m is .Tab(t) { a.tab = t; return }
+    if m is .Theme { a.follow = false; a.p = if a.p.light { dark() } else { light() }; return }
+    if m is .Zoom(d) { a.zoom = if d == 0 { 1000 } else { std.num.clamp(a.zoom + d, 800, 1500) }; return }
+    if m is .Copy { a.copy = true; return }
+    if a.busy { return }
+    if m is .Save { a.retry_saves(); return }
+    if m is .Retry | .Refresh {
+        if m is .Refresh && a.dirty() { a.confirm_refresh = true; return }
+        a.preserve = m is .Retry
+        a.queue(.Refresh)
+        return
+    }
+    if !a.online { return }
+    a.status = ""
+    let z = a.zone
+    match m {
+        .Stage(i) => a.table.activate(i)
+        .Dpi(i,j,s) => {
+            if i >= a.table.count() || j > 1 { return }
+            for axis in 0..2 {
+                if j == axis || a.linked[i] {
+                    a.fields[2 * i + axis] = s.clone()
+                    let _ = a.table.set(i,axis,s.parse_u64() ?? 0)
+                }
+            }
+        }
+        .Advanced => a.advanced = !a.advanced
+        .Link(i) => {
+            a.linked[i] = !a.linked[i]
+            if a.linked[i] {
+                let x = a.table.axis(i,0)
+                let _ = a.table.set(i,1,x)
+                a.fields[i * 2 + 1] = a.fields[i * 2].clone()
+            }
+        }
+        .ApplyDpi => if a.valid() && a.table != a.mouse.table { let t = a.table; a.queue(.Dpi(t)) }
+        .Timer(n) => if n >= 1 && n <= 15 { a.minutes = n }
+        .ApplyTimer => if a.minutes != a.mouse.minutes { let n = a.minutes; a.queue(.Sleep(n)) }
+        .Zone(i) => a.zone = i
+        .Effect(mode) => {
+            let old = a.lights[z]
+            if old.effect[0] == 1 { a.colors[z] = [old.effect[4],old.effect[5],old.effect[6]] }
+            let c = a.colors[z]
+            if mode != old.effect[0] { a.lights[z] = decode([mode,old.level,c[0],c[1],c[2]]) ?? old }
+        }
+        .Channel(i,x) => if i == 0 { a.lights[z].level = x } else { a.lights[z].effect[i] = x }
+        .Color(rgb) => {
+            let c = ui.rgb_bytes(rgb)
+            a.lights[z].effect = [1,0,0,1,c[0],c[1],c[2],0,0,0]
+        }
+        .ApplyLight => if !a.lights[z].same(a.mouse.lights[z]) { let l = a.lights[z]; a.queue(.Rgb(z,l)) }
+        .Load => if !a.demo {
+            let raw = std.sys.Fs.read(preset_path(preset_dir(),a.mouse.address,z)) ?? []
+            if decode(raw.view_of()) is .Some(l) { a.lights[z] = l } else { a.status = "No saved preset for this zone." }
+        }
+        .Slot(s) => if a.binding == a.mouse.binding && slot_ok(s) && s != a.mouse.slot { a.queue(.Select(s)) }
+        .Action(i) => {
+            a.binding = if ACTIONS[i] == a.mouse.binding.live { a.mouse.binding } else { both(ACTIONS[i]) }
+            a.keys = false
+        }
+        .AdoptLive => if known(a.mouse.binding.live) { a.binding = both(a.mouse.binding.live) }
+        .Keys => a.keys = !a.keys
+        .Key(i) => {
+            let mods = if keyboard(a.binding.live) { a.binding.live[2] } else { 0u8 }
+            let old = a.mouse.binding.live
+            let key = (4 + i).to_u8()
+            a.binding = if keyboard(old) && old[2] == mods && old[3] == key { a.mouse.binding } else { both([2,2,mods,key,0,0,0]) }
+            a.keys = false
+        }
+        .Mod(mask) => {
+            let b = a.binding.live
+            if keyboard(b) {
+                let old = a.mouse.binding.live
+                let mods = b[2] ^ mask
+                a.binding = if keyboard(old) && old[2] == mods && old[3] == b[3] { a.mouse.binding } else { both([2,2,mods,b[3],0,0,0]) }
+            }
+        }
+        .ApplyMapping => {
+            let b = both(a.binding.live)
+            if a.binding != a.mouse.binding && b != a.mouse.binding && known(b.live) { a.queue(.Button(b)) }
+        }
+        .Undo => if a.can_undo() && a.undo is .Some(u) { let old = u.before; a.undoing = true; a.queue(.Button(old)) }
+        .Pair(nav) => if a.binding == a.mouse.binding { a.queue(.Pair(nav)) }
+        .Revert => {
+            let old = a.mouse
+            match a.tab {
+                0 => a.set_table(old.table)
+                1 => a.lights[z] = old.lights[z]
+                2 => a.binding = old.binding
+                _ => a.minutes = old.minutes
+            }
+        }
+        _ => {}
+    }
+    a.targets()
+}
+
+fn App.accept(mut a: App, move r: Report) needs { std.sys.Fs, std.sys.Env } {
+    a.busy = false
+    a.log = trace(r)
+    a.ms = r.ms
+    a.steps = move r.steps
+    let old = a.mouse
+    let edit = r.job.edit
+    if edit is .Rgb(i,_) && r.verified is .Some(l) && !a.demo {
+        a.pending = a.pending.filter { x => x.id != old.address || x.zone != i }
+        let save = Pending { id: old.address, zone: i, light: l }
+        if decode(l.preset()) is .Some(_) && !save.store() { a.pending.push(save) }
+    }
+    let undoing = a.undoing
+    a.undoing = false
+    match r.result {
+        .Err(why) => {
+            // A later sibling read can fail after the selected zone was verified.
+            if edit is .Rgb(i,_) && r.verified is .Some(l) {
+                a.mouse.lights[i] = l
+                a.lights[i] = l
+            }
+            a.online = false
+            a.status = if r.verified is .Some(_) || edit is .Refresh | .Select(_) { why.clone() } else { "$why Check the mouse before retrying." }
+            return
+        }
+        .Ok(m) => {
+            let keep = !(edit is .Refresh) || (a.preserve && a.dirty())
+            if edit is .Refresh && keep && !a.matches(m) {
+                a.conflict = true
+                a.online = false
+                a.status = "Mouse or settings changed. Refresh discards drafts."
+                return
+            }
+            a.conflict = false
+            a.online = true
+            if !keep || edit is .Dpi(_) || (old.table == a.table && a.valid()) { a.set_table(m.table) }
+            if !keep || edit is .Sleep(_) || old.minutes == a.minutes { a.minutes = m.minutes }
+            for i in 0..3 {
+                if !keep || (edit is .Rgb(j,_) && i == j) || old.lights[i].same(a.lights[i]) { a.lights[i] = m.lights[i] }
+            }
+            if !keep || edit is .Button(_) | .Pair(_) | .Select(_) || old.binding == a.binding { a.binding = m.binding }
+            if a.undo is .Some(u) {
+                if u.id != m.address || (u.slot == m.slot && u.after != m.binding) ||
+                   ((u.slot == 11 || u.slot == 12) && u.after != m.top[u.slot.to_u64() - 11]) { a.undo = .None }
+            }
+            if edit is .Button(_) && !undoing {
+                a.undo = .Some(Undo { id: m.address, slot: m.slot, before: old.binding, after: m.binding })
+            }
+            a.mouse = m
+            a.status = if edit is .Refresh | .Select(_) { "" } else if a.demo { "Updated in demo" } else { "Verified on mouse" }
+            a.targets()
+        }
+    }
+}

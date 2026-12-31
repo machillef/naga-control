@@ -1,0 +1,89 @@
+namespace naga
+
+extern service Executable {
+    @target(os: "windows")
+    fn filename(module: u64, @ptr mut path: [u16], capacity: u32) -> u32 = "GetModuleFileNameW"
+}
+
+@repr(C)
+struct NotifyEvent {
+    handle: u16 = 0
+    size: u64 = 0
+    data: u64 = 0
+}
+
+shareable extern service Bluetooth {
+    @target(os: "windows")
+    fn interfaces(@ptr guid: [u8], dev: u64, @ptr mut paths: [u16], len: u32, flags: u32) -> u32 = "CM_Get_Device_Interface_ListW"
+    @target(os: "windows")
+    fn file(@ptr path: [u16], access: u32, share: u32, sec: u64, disposition: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    @target(os: "windows")
+    fn release_handle(h: u64) -> i32 = "CloseHandle"
+    @target(os: "windows")
+    fn pipe(mut read_end: u64, mut write_end: u64, sec: u64, size: u32) -> i32 = "CreatePipe"
+    @target(os: "windows")
+    fn peek(h: u64, buffer: u64, size: u32, read: u64, mut avail: u32, left: u64) -> i32 = "PeekNamedPipe"
+    @target(os: "windows")
+    fn take(h: u64, @ptr mut buf: [u8], n: u32, mut count: u32, ov: u64) -> i32 = "ReadFile"
+    @target(os: "windows")
+    fn put(h: u64, @ptr buf: [u8], n: u32, mut count: u32, ov: u64) -> i32 = "WriteFile"
+    @target(os: "windows")
+    fn chars(h: u64, svc: u64, n: u16, @ptr mut buf: [u8], mut count: u16, flags: u32) -> i32 = "BluetoothGATTGetCharacteristics"
+    @target(os: "windows")
+    fn desc(h: u64, @ptr ch: [u8], n: u16, @ptr mut buf: [u8], mut count: u16, flags: u32) -> i32 = "BluetoothGATTGetDescriptors"
+    @target(os: "windows")
+    fn enable(h: u64, @ptr desc: [u8], @ptr value: [u8], flags: u32) -> i32 = "BluetoothGATTSetDescriptorValue"
+    @target(os: "windows")
+    fn send(h: u64, @ptr ch: [u8], @ptr value: [u8], context: u64, flags: u32) -> i32 = "BluetoothGATTSetCharacteristicValue"
+    @target(os: "windows")
+    fn register(h: u64, kind: u32, @ptr reg: [u8], cb: std.ffi.CFn<fn(u32, u64, u64) -> ()>, ctx: u64, mut evt: u64, flags: u32) -> i32 = "BluetoothGATTRegisterEvent"
+    @target(os: "windows")
+    fn unregister(evt: u64, flags: u32) -> i32 = "BluetoothGATTUnregisterEvent"
+    @target(os: "windows")
+    @c_symbol("naga_notify")
+    fn callback() -> std.ffi.CFn<fn(u32, u64, u64) -> ()>
+    @target(os: "windows")
+    fn copy_event(mut dst: NotifyEvent, src: u64, len: u64) -> u64 = "memcpy"
+    @target(os: "linux")
+    fn open(mut h: u64) -> i32 = "sd_bus_open_system"
+    @target(os: "linux")
+    // Requests are synchronous. Do not wait for pending traffic on a failed bus.
+    fn close(h: u64) -> u64 = "sd_bus_close_unref"
+    @target(os: "linux")
+    fn release(m: u64) -> u64 = "sd_bus_message_unref"
+    @target(os: "linux")
+    fn listen(h: u64, slot: u64, @ptr rule: [u8], cb: u64, ctx: u64) -> i32 = "sd_bus_add_match"
+    @target(os: "linux")
+    fn method(h: u64, mut out: u64, dest: std.ffi.CStr, @ptr path: [u8], iface: std.ffi.CStr, name: std.ffi.CStr) -> i32 = "sd_bus_message_new_method_call"
+    @target(os: "linux")
+    fn call(h: u64, m: u64, timeout: u64, error: u64, reply: u64) -> i32 = "sd_bus_call"
+    @target(os: "linux")
+    fn bytes(m: u64, kind: u8, data: [u8]) -> i32 = "sd_bus_message_append_array"
+    @target(os: "linux")
+    fn begin(m: u64, kind: u8, contents: std.ffi.CStr) -> i32 = "sd_bus_message_open_container"
+    @target(os: "linux")
+    fn finish(m: u64) -> i32 = "sd_bus_message_close_container"
+    @target(os: "linux")
+    fn string(m: u64, kind: u8, value: std.ffi.CStr) -> i32 = "sd_bus_message_append_basic"
+    @target(os: "linux")
+    fn process(h: u64, mut m: u64) -> i32 = "sd_bus_process"
+    @target(os: "linux")
+    fn wait(h: u64, timeout: u64) -> i32 = "sd_bus_wait"
+    @target(os: "linux")
+    fn enter(m: u64, kind: u8, contents: std.ffi.CStr) -> i32 = "sd_bus_message_enter_container"
+    @target(os: "linux")
+    fn skip(m: u64, types: std.ffi.CStr) -> i32 = "sd_bus_message_skip"
+    @target(os: "linux")
+    fn leave(m: u64) -> i32 = "sd_bus_message_exit_container"
+    @target(os: "linux")
+    fn read(m: u64, kind: u8, mut value: u64) -> i32 = "sd_bus_message_read_basic"
+    @target(os: "linux")
+    fn array(m: u64, kind: u8, mut ptr: u64, mut n: u64) -> i32 = "sd_bus_message_read_array"
+    @target(os: "linux")
+    fn compare(x: u64, y: std.ffi.CStr) -> i32 = "strcmp"
+    fn copy(@ptr mut dst: [u8], src: u64, n: u64) -> u64 = "memcpy"
+    @target(os: "linux")
+    fn path(m: u64) -> u64 = "sd_bus_message_get_path"
+    @target(os: "linux")
+    fn equal(x: u64, @ptr text: [u8]) -> i32 = "strcmp"
+}

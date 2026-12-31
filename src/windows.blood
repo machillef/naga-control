@@ -1,0 +1,117 @@
+namespace naga
+
+const NAGA_GUID: [u8; 16] = [0x23,0x15,0x40,0x52,0x7c,0xf9,0x90,0x7f,0x0e,0x7f,0x6c,0x6f,0x4e,0x36,0xdb,0x1c]
+fn same_guid(a: [u8], at: u64, b: [u8; 16]) -> bool {
+    if at + 16 > a.len { return false }
+    for i in 0..16 { if a[at + i] != b[i] { return false } }
+    true
+}
+fn utf16_text(data: [u16]) -> str {
+    let s = ""
+    for c in data {
+        if c == 0 { break }
+        if c > 127 { return "" }
+        s.push_scalar(c.to_u32())
+    }
+    move s
+}
+
+// A service interface contains the device address, separated from the instance
+// and attribute handles. Never identify a mouse by its index in the device list.
+fn win_address(path: str) -> Option<u64> {
+    let lower = path.lower()
+    if !lower.contains("068e_pid&00e9") { return .None }
+    let address = 0u64
+    for part in lower.replace("#", "_").replace("&", "_").split("_") {
+        if part.len() == 12 && hex_value(part) is .Some(x) && x != 0 {
+            if address != 0 && x != address { return .None }
+            address = x
+        }
+    }
+    if address == 0 { .None } else { .Some(address) }
+}
+
+// A Windows GATT notification contains a pointer to a ULONG length followed
+// by the bytes. Fixed-size pipe records preserve notification boundaries.
+@target(os: "windows")
+@c_fn("naga_notify")
+pub fn notification(kind: u32, ptr: u64, ctx: u64) needs { Bluetooth } {
+    if kind != 0 || ctx == 0 || ptr == 0 { return }
+    let event = NotifyEvent {}
+    let _ = Bluetooth.copy_event(mut event,ptr,24)
+    if event.size < 4 || event.data == 0 { return }
+    let record = [0u8; 24]
+    let _ = Bluetooth.copy(mut record, event.data, 4)
+    let n = record[0].to_u64()
+    if n < 1 || n > 20 || record[1] != 0 || record[2] != 0 || record[3] != 0 || n + 4 > event.size { return }
+    let _ = Bluetooth.copy(mut record, event.data, 4 + n)
+    let written = 0u32
+    let _ = Bluetooth.put(ctx, record, 24, mut written, 0)
+}
+
+fn Ble.windows(mut b: Ble) -> Result<u64, str> needs { Bluetooth } {
+    // Enumerate present interfaces for the vendor service itself. CONFIGRET
+    // is a status, not a character count. Fail closed on a truncated list.
+    let paths = Vec.filled(32768, 0u16)
+    if Bluetooth.interfaces(NAGA_GUID, 0, mut paths.view_of_mut(), 32768, 0) != 0 { return .Err("Cannot list Bluetooth services") }
+    let start = 0u64
+    let chosen = 0u64
+    let address = 0u64
+    while start < paths.len() && paths[start] != 0 {
+        let end = start
+        while end < paths.len() && paths[end] != 0 { end += 1 }
+        if end == paths.len() { return .Err("Invalid Bluetooth service path") }
+        let path = utf16_text(paths[start..end])
+        if win_address(path) is .Some(id) {
+            if address != 0 { return .Err("Multiple Naga services") }
+            chosen = start
+            address = id
+        } else if path == "" || path.lower().contains("068e_pid&00e9") { return .Err("Ambiguous Bluetooth identity") }
+        start = end + 1
+    }
+    if address == 0 { return .Err("Pair the Naga V3 Pro first") }
+    b.h = Bluetooth.file(paths[chosen..paths.len()], 0xC0000000, 3, 0, 3, 0, 0)
+    if b.h == 0 || b.h == std.u64.MAX { return .Err("Cannot open Naga service") }
+    // Win64 BTH_LE_GATT_CHARACTERISTIC: 36 bytes, long UUID at offset 8.
+    let buf = [0u8; 1152]
+    let count = 0u16
+    if Bluetooth.chars(b.h, 0, 32, mut buf, mut count, 0) < 0 || count > 32 { return .Err("Cannot read GATT characteristics") }
+    for i in 0..count.to_u64() {
+        let at = i * 36
+        if buf[at + 4] != 0 { continue }
+        let uuid = NAGA_GUID
+        uuid[0] = 0x24
+        if same_guid(buf, at + 8, uuid) { b.tx = std.slice.to_vec(buf[at..at + 36]) }
+        uuid[0] = 0x25
+        if same_guid(buf, at + 8, uuid) { b.notify = std.slice.to_vec(buf[at..at + 36]) }
+    }
+    if b.notify.len() != 36 || b.tx.len() != 36 { return .Err("Missing Naga characteristics") }
+    if Bluetooth.desc(b.h, b.notify.view_of(), 32, mut buf, mut count, 0) < 0 || count > 32 { return .Err("Cannot read descriptors") }
+    let config = [0u8; 64]
+    config[0] = 2
+    config[24] = 1
+    let reg = [0u8; 40]
+    reg[0] = 1
+    for i in 0..36 { reg[i + 4] = b.notify[i] }
+    for i in 0..count.to_u64() {
+        let at = 32 * i
+        if buf[at + 4] != 2 { continue }
+        if Bluetooth.pipe(mut b.pipe, mut b.rx, 0, 65536) == 0 { return .Err("Cannot open notification channel") }
+        if Bluetooth.register(b.h, 0, reg, Bluetooth.callback(), b.rx, mut b.event, 0) < 0 { return .Err("GATT subscription failed") }
+        if Bluetooth.enable(b.h, buf[at..at + 32], config, 0) < 0 { return .Err("Cannot enable GATT notifications") }
+        return .Ok(address)
+    }
+    .Err("Notification descriptor missing")
+}
+fn Ble.windows_read(b: Ble, end: u64) -> Result<Vec<u8>, str> needs { Bluetooth, std.sys.Clock } {
+    loop {
+        let left = remaining(end)?
+        let avail = 0u32
+        if Bluetooth.peek(b.pipe, 0, 0, 0, mut avail, 0) == 0 { return .Err("Bluetooth disconnected") }
+        if avail < 24 { std.sys.Clock.sleep(std.time.nanos(std.num.min(left, 2000) * 1000)); continue }
+        let record = [0u8; 24]
+        let n = 0u32
+        if Bluetooth.take(b.pipe, mut record, 24, mut n, 0) == 0 || n != 24 || record[0] > 20 { return .Err("Invalid GATT notification") }
+        return .Ok(std.slice.to_vec(record[4..4 + record[0].to_u64()]))
+    }
+}

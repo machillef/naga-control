@@ -1,0 +1,48 @@
+namespace naga
+
+// In-memory peripheral. Demo controls run the real transaction and readback path.
+struct Simulator {
+    mouse: Mouse = demo_mouse()
+    bindings: [Binding; 86] = [Binding {}; 86]
+    writes: u64 = 0
+    ignored: bool = false
+    fail_led: u8 = 0
+}
+fn Simulator.send(mut d: Simulator, k: [u8; 4], b: [u8]) -> Result<Vec<u8>, str> {
+    if b.len > 0 {
+        d.writes += 1
+        if d.ignored { return .Ok([]) }
+    }
+    let slot = k[3].to_u64()
+    let i = if slot == 1 { 0u64 } else if slot == 4 { 1u64 } else { 2u64 }
+    if k[0] == 16 && k[3] == d.fail_led { return .Err("Zone unavailable") }
+    match (k[0], k[1]) {
+        (5,129) => return .Ok([214])
+        (5,132) => {
+            let seconds = d.mouse.minutes * 60
+            return .Ok([(seconds % 256).to_u8(), (seconds / 256).to_u8()])
+        }
+        (5,4) => d.mouse.minutes = (b[0].to_u64() + b[1].to_u64() * 256) / 60
+        (11,132) => return .Ok(std.slice.to_vec(d.mouse.table.raw[0..37]))
+        (11,4) => d.mouse.table = parse_table(b[0..37])?
+        (16,131) => return .Ok(std.slice.to_vec(d.mouse.lights[i].effect))
+        (16,133) => return .Ok([d.mouse.lights[i].level])
+        (16,3) => { for j in 0..10 { d.mouse.lights[i].effect[j] = b[j] } }
+        (16,5) => d.mouse.lights[i].level = b[0]
+        (8,132) | (8,4) => {
+            let top = slot == 11 || slot == 12
+            let x = if top { d.mouse.top[slot - 11] } else { d.bindings[slot] }
+            if b.len == 0 {
+                let out: Vec<u8> = [k[3], 0]
+                let value = if k[2] == 1 { x.stored } else { x.live }
+                for byte in value { out.push(byte); out.push(0) }
+                return .Ok(move out)
+            }
+            for j in 0..7 { x.live[j] = b[3 + j] }
+            if k[2] == 1 { x.stored = x.live }
+            if top { d.mouse.top[slot - 11] = x } else { d.bindings[slot] = x }
+        }
+        _ => return .Err("Unexpected request")
+    }
+    .Ok([])
+}

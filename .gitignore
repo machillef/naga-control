@@ -1,3 +1,8 @@
 /target
 /naga-trace.txt
 /screenshots/
+/.blood/
+/naga-control
+/naga-control.exe
+/dist/
+/hidapi.dll

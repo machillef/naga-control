@@ -15,6 +15,8 @@ concurrency:
 
 jobs:
   windows:
+    # Protect main requires this exact legacy check name, including on the migration PR.
+    # The job builds, tests and packages the Blood application.
     name: Windows Rust checks
     runs-on: windows-2025
     timeout-minutes: 25
@@ -23,56 +25,78 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - name: Remap build paths
+      - name: Prepare Blood 0.0.28 and HIDAPI 0.16.0
         shell: pwsh
         run: |
-          $flags = "--remap-path-prefix=$HOME=/build/home" + [char]31 + "--remap-path-prefix=$PWD=/build/naga-control"
-          "CARGO_ENCODED_RUSTFLAGS=$flags" >> $env:GITHUB_ENV
-          "CARGO_PROFILE_RELEASE_STRIP=symbols" >> $env:GITHUB_ENV
-      - run: cargo +stable fmt --check
-      # PRs can reuse dependencies. Main always builds from scratch and seeds the cache.
-      - &rust-version
-        id: rust
-        shell: bash
-        run: echo "version=$(rustc +stable -V)" >> "$GITHUB_OUTPUT"
+          function Fetch($url, $path, $sha) {
+            Invoke-WebRequest $url -OutFile $path
+            if ((Get-FileHash $path).Hash -ne $sha) { throw "Checksum mismatch: $path" }
+          }
+          $tmp = $env:RUNNER_TEMP
+          Fetch https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip "$tmp\blood.zip" 096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b
+          Fetch https://github.com/libusb/hidapi/releases/download/hidapi-0.16.0/hidapi-win.zip "$tmp\hid.zip" ba51f9953914bb5071e8ca7b264271564f186d12f6e6c530f08c61f62e7fab3e
+          Expand-Archive "$tmp\blood.zip" "$tmp\compiler"
+          Expand-Archive "$tmp\hid.zip" "$tmp\hid"
+          Fetch https://raw.githubusercontent.com/libusb/hidapi/hidapi-0.16.0/LICENSE-bsd.txt "$tmp\hid\LICENSE-bsd.txt" 30eb1bef29b46f8ba7ab8b416035dbd93cb034a45481dd97815b944284582cd2
+          $bin = (Get-ChildItem "$tmp\compiler" -Recurse -Filter blood.exe | Select-Object -First 1).Directory
+          $bin.FullName >> $env:GITHUB_PATH
+          "$tmp\hid\x64" >> $env:GITHUB_PATH
+          "BLOOD_ROOT=$($bin.Parent.FullName)" >> $env:GITHUB_ENV
+          "BLOOD_PKG_CACHE=$tmp\blood-packages" >> $env:GITHUB_ENV
+          "HIDAPI_ROOT=$tmp\hid" >> $env:GITHUB_ENV
+          "BLOOD_CC=C:\Program Files\LLVM\bin\clang.exe" >> $env:GITHUB_ENV
+          "BLOOD_TEST_COHORT=0" >> $env:GITHUB_ENV
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vc = (Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $sdk = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Lib" -Directory | Sort-Object Name -Descending | Where-Object { Test-Path "$_\um\x64\BluetoothApis.lib" } | Select-Object -First 1).FullName
+          "LIB=$tmp\hid\x64;$sdk\um\x64;$sdk\ucrt\x64;$vc\lib\x64" >> $env:GITHUB_ENV
+      # Only PRs restore packages. Main builds from a clean cache and seeds it.
       - &restore-deps
-        name: Look up Rust dependencies
+        name: Look up Blood dependencies
         id: deps
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           lookup-only: ${{ github.event_name == 'push' }}
-          key: release-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config*', '.github/workflows/ci.yml') }}
-          path: &dependency-paths |
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            target/release/build/*
-            !target/release/build/naga-control*
-      - run: cargo +stable clippy --locked --release --all-targets -- -D warnings
-      - run: cargo +stable test --locked --release
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.blood', 'package.lock', '.github/workflows/ci.yml') }}
+          path: ${{ runner.temp }}/blood-packages
+      - run: blood pkg fetch
+      - run: blood pkg fetch --frozen
+      - run: blood test --frozen
+      - run: blood build --frozen -o naga-control.exe
+      - run: |
+          $run = Start-Process .\naga-control.exe -ArgumentList '--demo','--inspect' -Wait -PassThru
+          exit $run.ExitCode
       - name: Package and verify Windows x64
-        run: python -I .github/package.py
+        run: |
+          python -I .github/package.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Expand-Archive dist\naga-control-windows-x64.zip "$env:RUNNER_TEMP\portable"
+          cd "$env:RUNNER_TEMP\portable"
+          $run = Start-Process .\naga-control.exe -ArgumentList '--demo','--trace' -Wait -PassThru
+          if ($run.ExitCode -ne 0 -or !(Test-Path naga-trace.txt)) { throw 'Portable demo failed' }
+          $run = Start-Process "$PWD\naga-control.exe" -WorkingDirectory $env:RUNNER_TEMP -ArgumentList '--demo','--inspect' -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw 'Cannot load the portable app from another directory' }
       - name: Upload verified package
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'machillef/naga-control' && !github.event.repository.private
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: naga-control-windows-x64-${{ github.sha }}
           path: |
-            target/release/dist/*.zip
-            target/release/dist/*.zip.sha256
+            dist/*.zip
+            dist/*.zip.sha256
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
       - &save-deps
-        name: Cache Rust dependencies
+        name: Cache Blood dependencies
         if: github.event_name == 'push' && steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: ${{ steps.deps.outputs.cache-primary-key }}
-          path: *dependency-paths
+          path: ${{ runner.temp }}/blood-packages
 
   linux:
-    name: Linux Rust checks
+    name: Linux Blood checks
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -80,10 +104,29 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component clippy
-      - *rust-version
+      - name: Prepare Blood 0.0.28 and native desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-19 lld-19 libhidapi-dev libsystemd-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libfontconfig-dev libharfbuzz-dev libdbus-1-dev mesa-vulkan-drivers
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o blood.tar.gz
+          echo '6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  blood.tar.gz' | sha256sum -c -
+          mkdir compiler
+          tar -xzf blood.tar.gz -C compiler
+          echo "$RUNNER_TEMP/compiler" >> "$GITHUB_PATH"
+          echo 'BLOOD_CC=clang-19' >> "$GITHUB_ENV"
+          echo "BLOOD_PKG_CACHE=$RUNNER_TEMP/blood-packages" >> "$GITHUB_ENV"
+          curl -fsSL https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o gpu.zip
+          echo '95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  gpu.zip' | sha256sum -c -
+          sudo unzip -o gpu.zip 'include/*' 'lib/*.so' -d /usr/local
+          sudo ldconfig
       - *restore-deps
-      - run: cargo +stable clippy --locked --release --all-targets -- -D warnings
-      - run: cargo +stable test --locked --release
-      - run: cargo +stable build --locked --release
+      - run: blood pkg fetch
+      - run: blood pkg fetch --frozen
+      - run: blood lint --frozen
+      - run: blood test --frozen
+      - run: blood build --frozen -o naga-control
+      - run: ./naga-control --demo --inspect
+      - run: ./naga-control --demo --motion-trace
+      - run: ./naga-control --demo --headless-render "$RUNNER_TEMP/renders"
       - *save-deps

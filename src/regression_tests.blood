@@ -1,0 +1,452 @@
+namespace naga
+
+// A private socket pair lets sd-bus encode a signal without a daemon or device.
+@target(os: "linux")
+extern service BusFixture {
+    fn pair(domain: i32, kind: i32, protocol: i32, @ptr mut fds: [i32]) -> i32 = "socketpair"
+    fn close(fd: i32) -> i32 = "close"
+    fn create(mut bus: u64) -> i32 = "sd_bus_new"
+    fn attach(bus: u64, input: i32, output: i32) -> i32 = "sd_bus_set_fd"
+    fn start(bus: u64) -> i32 = "sd_bus_start"
+    fn signal(bus: u64, mut m: u64, path: std.ffi.CStr, iface: std.ffi.CStr, name: std.ffi.CStr) -> i32 = "sd_bus_message_new_signal"
+    fn seal(m: u64, cookie: u64, timeout: u64) -> i32 = "sd_bus_message_seal"
+    fn rewind(m: u64, complete: i32) -> i32 = "sd_bus_message_rewind"
+}
+@target(os: "linux")
+test "BlueZ finds Value after an unrelated property in a native signal" {
+    provide { BusFixture, Bluetooth } {
+        let fds = [0i32; 2]
+        let bus = 0u64
+        let m = 0u64
+        assert BusFixture.pair(1,1,0,mut fds) == 0
+        assert BusFixture.create(mut bus) >= 0 && BusFixture.attach(bus,fds[0],fds[0]) >= 0
+        assert BusFixture.start(bus) >= 0
+        assert BusFixture.signal(bus,mut m,c"/notify",c"org.freedesktop.DBus.Properties",c"PropertiesChanged") >= 0
+        assert Bluetooth.string(m,'s',c"org.bluez.GattCharacteristic1") >= 0
+        assert Bluetooth.begin(m,'a',c"{sv}") >= 0
+        assert Bluetooth.begin(m,'e',c"sv") >= 0 && Bluetooth.string(m,'s',c"Name") >= 0
+        assert Bluetooth.begin(m,'v',c"s") >= 0 && Bluetooth.string(m,'s',c"other") >= 0
+        for _ in 0..2 { assert Bluetooth.finish(m) >= 0 }
+        assert Bluetooth.begin(m,'e',c"sv") >= 0 && Bluetooth.string(m,'s',c"Value") >= 0
+        assert Bluetooth.begin(m,'v',c"ay") >= 0 && Bluetooth.bytes(m,'y',[42,17]) >= 0
+        for _ in 0..3 { assert Bluetooth.finish(m) >= 0 }
+        assert Bluetooth.begin(m,'a',c"s") >= 0 && Bluetooth.finish(m) >= 0
+        assert BusFixture.seal(m,1,0) >= 0 && BusFixture.rewind(m,1) >= 0
+        assert changed_value(m) is .Some(data) && data.len() == 2 && data[0] == 42 && data[1] == 17
+        drop_message(m)
+        let _ = Bluetooth.close(bus)
+        let _ = BusFixture.close(fds[1])
+    }
+}
+
+test "BlueZ discovery binds both characteristics to the paired device" {
+    let mouse = "\"/mouse\":{\"org.bluez.Device1\":{\"Name\":{\"data\":\"Naga V3 Pro\"},\"Paired\":{\"data\":true},\"Address\":{\"data\":\"00:01:02:03:04:05\"},\"Connected\":{\"data\":true},\"ServicesResolved\":{\"data\":true}}}"
+    let service = "\"/v\":{\"org.bluez.GattService1\":{\"Device\":{\"data\":\"/mouse\"},\"UUID\":{\"data\":\"52401523-f97c-7f90-0e7f-6c6f4e36db1c\"}}}"
+    let tx = "\"/out\":{\"org.bluez.GattCharacteristic1\":{\"Service\":{\"data\":\"/v\"},\"UUID\":{\"data\":\"52401524-f97c-7f90-0e7f-6c6f4e36db1c\"}}}"
+    let rx = tx.replace("out","in").replace("52401524","52401525")
+    let json = "{\"data\":[{$mouse,$service,$tx,$rx}]}"
+    assert discover(json) is .Ok(p) && p.address == 0x0102030405 && p.tx == "/out" && p.rx == "/in"
+    assert discover(json.replace(rx,rx.replace("/v","/wrong"))) is .Err(_)
+    assert discover(json.replace("true","false")) is .Err(_)
+    let other = mouse.replace("/mouse","/other")
+    assert discover(json.replace(mouse,"$mouse,$other")) is .Err(_)
+}
+test "Windows vendor paths identify a mouse without its service instance index" {
+    let path = "BTHLEDevice#Dev_VID&02068E_PID&00E9_REV&0001_aabbccddee12#4&1"
+    assert win_address(path) is .Some(id) && id == 0xaabbccddee12
+    assert win_address("$path&112233445566") is .None
+    assert win_address(path.replace("00E9","1234")) is .None
+}
+test "only verified zones enter the save queue; closing waits for a decision" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let m = demo_mouse()
+        let a = App { mouse: m,online: true }
+        let l = Light { level: 99,effect: [4,1,35,0,0,0,0,0,0,0] }
+        a.queue(.Rgb(1,l))
+        a.change(.Close)
+        assert a.closing && a.busy
+        a.accept(Report { job: Job { base: m,edit: .Rgb(1,l) },verified: .Some(l),result: .Err("Sibling failed") })
+        assert !a.busy && !a.online && a.pending.len() == 1 && a.pending[0].light == l
+        a.queued = .None
+        a.change(.Save)
+        assert a.queued is .None && a.pending.len() == 1
+        a.accept(Report { job: Job { base: m,edit: .Rgb(2,l) },verified: .Some(l),result: .Ok(m) })
+        assert a.pending.len() == 2
+        let pulse = Light { effect: [2,0,0,0,0,0,0,0,0,0] }
+        a.accept(Report { job: Job { base: m,edit: .Rgb(1,pulse) },verified: .Some(pulse),result: .Ok(m) })
+        assert a.pending.len() == 1 && a.pending[0].zone == 2
+        a.change(.Discard)
+        assert a.pending.len() == 0 && a.closing
+    }
+}
+test "invalid DPI cannot apply, linked axes and lighting drafts remain local" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let a = App { demo: true }
+        a.accept(Report { job: Job {},result: .Ok(demo_mouse()) })
+        a.change(.Dpi(2,0,"1701"))
+        assert a.table.axis(2,1) == 1701
+        a.change(.Dpi(0,0,"50001"))
+        a.change(.ApplyDpi)
+        assert !a.valid() && !a.busy
+        a.change(.Revert)
+        assert a.valid() && !a.dirty()
+        a.change(.Color(0x123456))
+        a.change(.Effect(4))
+        a.change(.Effect(1))
+        assert a.lights[0].effect[4] == 18 && a.lights[0].effect[6] == 86
+        a.change(.Zone(1))
+        a.change(.Timer(12))
+        assert a.queued is .None && a.mouse.minutes == 5 && a.minutes == 12
+    }
+}
+test "theme accepts named and ANSI colors and rejects unreadable pairs" {
+    assert palette_from("mode = 'dark'\nforeground = '#909090'") == dark()
+    for p in [light(),dark(),palette_from("foreground = '#999999'")] {
+        assert ui.tokens.contrast_ratio(p.text,p.hover) >= 4.5
+        assert ui.tokens.contrast_ratio(p.text,button_mix(p.raised,p.text,0.18,p.text)) >= 4.5
+        assert ui.tokens.contrast_ratio(p.accent_ink,button_mix(p.accent,p.accent_ink,0.18,p.accent_ink)) >= 4.5
+        assert ui.tokens.contrast_ratio(p.accent_ink,button_mix(p.accent,p.text,0.14,p.accent_ink)) >= 4.5
+    }
+    assert palette_from("mode = 'light'").light
+    assert palette_from("mode = 'dark'\ncolor2 = '#AAFFBB'").accent == 0xAAFFBB
+    assert palette_from("mode = 'light'\nforeground = '#FFFFFF'") == light()
+    assert palette_from("background = '#1a2125'\naccent = '#8FBC8F'").accent == 0x8FBC8F
+}
+
+test "HID framing, endian conversion and malformed reports" {
+    provide { Hid } {
+        let first = c"interface3".as_ptr()
+        let other = c"another-interface3".as_ptr()
+        assert receiver_path(0,first) is .Ok(_)
+        assert receiver_path(first,other + 8) is .Ok(_)
+        assert receiver_path(first,other) is .Err(_)
+        assert receiver_path(first,0) is .Err(_)
+    }
+    let p = packet(7,3,2,[3,132])
+    assert p[2] == 31 && p[6] == 2 && p[9] == 3 && p[10] == 132 && p[89] == 129
+    let r = p
+    r[1] = 2
+    assert valid_reply(p,r)
+    r[10] = 0
+    assert !valid_reply(p,r)
+    r = p
+    r[2] = 0
+    assert !valid_reply(p,r)
+    let raw = [0u8; 37]
+    raw[1] = 1
+    raw[3] = 5
+    raw[4] = 20
+    raw[5] = 3
+    raw[6] = 32
+    assert swap_axes(mut raw)
+    assert parse_table(raw) is .Ok(t) && t.axis(0,0) == 1300 && t.axis(0,1) == 800
+    assert swap_axes(mut raw) && raw[3] == 5 && raw[4] == 20
+    assert receiver_id([0; 22]) is .Err(_)
+}
+test "DPI reports preserve unknown bytes and reject duplicate, truncated and inactive stages" {
+    let raw = demo_mouse().table.raw
+    assert parse_table(raw[0..36]) is .Ok(t) && t.active() == 2 && t.axis(4,1) == 6400
+    assert parse_table(raw[0..35]) is .Err(_)
+    assert parse_table(raw) is .Err(_)
+    raw[9] = raw[2]
+    assert parse_table(raw[0..37]) is .Err(_)
+    raw[9] = 2
+    raw[0] = 8
+    assert parse_table(raw[0..37]) is .Err(_)
+    let t = demo_mouse().table
+    t.raw[8] = 45
+    assert !t.set(0,0,99) && !t.set(0,0,50001) && t.set(0,0,1234)
+    assert t.axis(0,1) == 400 && t.raw[8] == 45 && t.raw[3] == 210 && t.raw[4] == 4
+}
+test "BLE ignores stale headers and joins padded notification fragments" {
+    let r = Reply { id: 7 }
+    assert r.accept([6,3,0,0,0,0,0,2]) is .Ok(false)
+    assert r.accept([7,3]) is .Ok(false)
+    assert r.accept([7,3,0,0,0,0,0,2]) is .Ok(false)
+    assert r.accept([9]) is .Ok(false)
+    assert r.accept([2,1,0,0]) is .Ok(true)
+    assert r.data.len() == 3 && r.data[0] == 9 && r.data[2] == 1
+    let bad = Reply { id: 6 }
+    assert bad.accept([6,0,0,0,0,0,0,3]) is .Err(_)
+}
+test "old preset names, legacy defaults and versioned wave parameters" {
+    assert preset_path("data",0x1ab,2) == "data/NagaControl/0000000001AB-2.rgb"
+    assert preset_path("data",0xFEDC12345678ABCD,0) == "data/NagaControl/FEDC12345678ABCD-0.rgb"
+    assert decode([4,123,0,0,0]) is .Some(l) && l.effect[1] == 1 && l.effect[2] == 40
+    assert decode([1,4,222,0,0,0,2,64]) is .Some(w) && w.preset() == [1,4,222,0,0,0,2,64]
+    assert decode([1,4,0,0,0,0,3,0]) is .None && decode([2,0,0,0,0]) is .None
+}
+test "wrong device, stale settings and Linux BLE limits prevent writes" {
+    provide { Hid, Bluetooth, std.sys.Clock.Live } {
+        let base = demo_mouse()
+        let l = Link { mode: .Demo, address: 2 }
+        let verified: Option<Light> = .None
+        assert l.process(Job { base, edit: .Sleep(3) },mut verified) is .Err(_)
+        l.address = 1
+        l.demo.mouse.minutes = 7
+        l.demo.mouse.top[0].stored = ACTIONS[1]
+        l.demo.mouse.lights[0].level = 1
+        l.demo.mouse.table.activate(0)
+        for edit in [Edit.Sleep(3),.Pair(true),.Button(both(ACTIONS[0])),.Dpi(base.table),.Rgb(0,Light {})] {
+            assert l.process(Job { base,edit },mut verified) is .Err(_)
+        }
+        l.limited = true
+        assert l.process(Job { base,edit: .Select(64) },mut verified) is .Err(_)
+        assert l.demo.writes == 0 && verified is .None
+    }
+}
+test "all edits require readback; dropped writes are failures" {
+    provide { Hid, Bluetooth, std.sys.Clock.Live } {
+        let base = demo_mouse()
+        let t = base.table
+        t.activate(4)
+        assert t.set(2,1,4731)
+        for edit in [Edit.Sleep(15),.Button(both(ACTIONS[1])),.Dpi(t),.Rgb(1,Light {}),.Pair(true)] {
+            let l = Link { mode: .Demo,address: 1 }
+            let verified: Option<Light> = .None
+            l.demo.ignored = true
+            assert l.process(Job { base,edit },mut verified) is .Err(_)
+            // The RGB case changes both effect and brightness before readback.
+            assert verified is .None && l.demo.writes == (if edit is .Rgb(_,_) { 2 } else { 1 })
+            l.demo.ignored = false
+            assert l.process(Job { base,edit },mut verified) is .Ok(_)
+            assert l.demo.writes >= 2
+            match edit {
+                .Sleep(_) => assert l.demo.mouse.minutes == 15
+                .Button(_) => assert l.demo.mouse.top[0] == both(ACTIONS[1])
+                .Dpi(_) => assert l.demo.mouse.table.active() == 4 && l.demo.mouse.table.axis(2,1) == 4731
+                .Rgb(_,_) => assert verified is .Some(light) && light.level == 0
+                _ => assert l.demo.mouse.top == [both(ACTIONS[1]),both(ACTIONS[0])]
+            }
+        }
+    }
+}
+test "a failed sibling read retains the verified preset only" {
+    provide { Hid, Bluetooth, std.sys.Clock.Live, std.sys.SystemFs, std.sys.Env.Test, std.sys.SystemProcess } {
+        let l = Link { mode: .Demo,address: 1 }
+        l.demo.fail_led = 4
+        let verified: Option<Light> = .None
+        let light = Light { level: 17,effect: [4,2,45,0,0,0,0,0,0,0] }
+        assert l.process(Job { base: demo_mouse(),edit: .Rgb(0,light) },mut verified) is .Err(_)
+        assert verified is .Some(saved) && saved == light
+        let a = App { demo: true }
+        a.accept(Report { job: Job {}, result: .Ok(demo_mouse()) })
+        a.change(.Timer(12))
+        a.lights[0] = light
+        a.accept(Report { job: Job { edit: .Rgb(0,light) }, verified, result: .Err("Sibling failed") })
+        assert !a.online && a.mouse.lights[0] == light && a.lights[0] == light
+        l.demo.fail_led = 0
+        a.change(.Retry)
+        let .Some(job) = a.queued else { assert false; return }
+        a.accept(execute(job,true,mut l))
+        assert a.online && !a.conflict && a.minutes == 12 && a.mouse.minutes == 5
+        assert l.demo.writes == 2
+    }
+}
+test "mapping undo restores distinct stored and live values; drafts survive selection" {
+    provide { Hid, Bluetooth, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let l = Link { mode: .Demo,address: 1 }
+        let a = App { demo: true }
+        l.demo.mouse.top[0].live = ACTIONS[4]
+        a.accept(execute(Job {},true,mut l))
+        a.change(.Dpi(1,0,"1511"))
+        a.change(.Action(1))
+        a.change(.Slot(80))
+        assert !a.busy && l.demo.writes == 0
+        a.change(.ApplyMapping)
+        let .Some(job) = a.queued else { assert false; return }
+        a.accept(execute(job,true,mut l))
+        assert a.can_undo() && a.table.axis(1,0) == 1511 && a.mouse.table.axis(1,0) == 800
+        a.change(.Undo)
+        let .Some(undo) = a.queued else { assert false; return }
+        a.accept(execute(undo,true,mut l))
+        assert !a.can_undo() && l.demo.mouse.top[0].live == ACTIONS[4] && l.demo.mouse.top[0].stored == ACTIONS[2]
+        for s in SLOTS {
+            if s == a.mouse.slot { continue }
+            a.change(.Slot(s))
+            let .Some(select) = a.queued else { assert false; return }
+            a.accept(execute(select,true,mut l))
+            assert a.mouse.slot == s && a.table.axis(1,0) == 1511 && a.steps.len() == 2
+        }
+        assert l.demo.writes == 3
+    }
+}
+test "recovery checks edited settings and identity, explicit refresh discards" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let a = App { demo: true }
+        let m = demo_mouse()
+        a.accept(Report { job: Job {}, result: .Ok(m) })
+        a.change(.Link(2))
+        a.change(.Dpi(2,1,"1837"))
+        a.accept(Report { job: Job {} })
+        a.change(.Retry)
+        m.minutes = 10
+        a.accept(Report { job: Job {}, result: .Ok(m) })
+        assert a.online && a.minutes == 10 && a.table.axis(2,1) == 1837 && a.table.axis(2,0) == 1600
+        m.table.activate(1)
+        a.change(.Retry)
+        a.accept(Report { job: Job {}, result: .Ok(m) })
+        assert a.conflict && !a.online && a.table.axis(2,1) == 1837
+        m = demo_mouse()
+        m.address = 2
+        a.change(.Retry)
+        a.accept(Report { job: Job {}, result: .Ok(m) })
+        assert a.conflict && !a.online
+        a.change(.Refresh)
+        assert a.confirm_refresh && !a.busy
+        a.change(.Discard)
+        assert a.busy && !a.confirm_refresh
+        a.accept(Report { job: Job {}, result: .Ok(m) })
+        assert a.online && !a.dirty() && a.mouse.address == 2
+    }
+}
+test "close and live-only action need explicit choices; arrows advance at minimum DPI" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let a = App { demo: true }
+        let m = demo_mouse()
+        m.binding.stored = ACTIONS[0]
+        a.accept(Report { job: Job {},result: .Ok(m) })
+        a.change(.Action(1))
+        a.change(.Action(2))
+        a.change(.ApplyMapping)
+        assert !a.busy && !a.dirty()
+        a.change(.AdoptLive)
+        assert a.dirty() && !a.busy
+        a.change(.Close)
+        assert a.closing && !a.exit_ready()
+        a.change(.Cancel)
+        assert !a.closing && a.dirty()
+        a.change(.ApplyMapping)
+        assert a.queued is .Some(j) && j.edit is .Button(b) && b.stored == ACTIONS[2]
+        assert step_value(0.0,1,ui.kit.SliderSpec {}) == dpi_ratio(150)
+    }
+}
+test "120 Hz gauge samples preserve velocity on interruption and settle" {
+    let m = Motion {}
+    m.target(0,1.0)
+    for i in 1..121 {
+        let old = m.at(0)
+        let _ = m.advance(i * FRAME_NS)
+        assert m.at(0) >= old && m.at(0) <= 1.0 && m.at(0) - old < 0.15
+        if i == 51 { assert m.at(0) > 0.99 }
+        if i == 12 || i == 27 {
+            let before = m.levels[0]
+            m.target(0,0.1)
+            assert before.v > 0.0 && before.v == m.levels[0].v && before.x == m.at(0)
+            m.target(0,1.0)
+        }
+    }
+    assert !m.active() && m.at(0) == 1.0
+    // The runner advances its clock before processing new messages or worker results.
+    let wake = 10_000_000_000u64
+    assert !m.advance(wake)
+    m.target(0,0.0)
+    assert m.advance(wake + FRAME_NS) && m.at(0) > 0.85 && m.at(0) < 1.0
+}
+
+fn input(mut a: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    a.messages.push(move m)
+    move cmds
+}
+test "pointer, hover, slider, maximize and restore use the real scene" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let a = App { demo: true,reduced: true }
+        a.accept(Report { job: Job {},result: .Ok(demo_mouse()) })
+        let sh = ui.Window.headless(.Dark)
+        let s = ui.Scene.new<Msg>(1180.0,780.0)
+        let _ = s.step_with(a,mut sh,ui.OutlineText {},draw)
+        let page = ui.key("root").child("page")
+        let cols = page.child("scroll0").child("columns")
+        let editor = cols.child("editor")
+        let ids = [page,cols.child("gauge"),editor]
+        let before = ui.snapshot_rects(s,ids)
+        assert before.len() == 3 && !a.anim.active()
+        for (w,h) in [(1920.0f32,1080.0f32),(620.0f32,520.0f32),(1180.0f32,780.0f32)] {
+            s.input_with(mut a,.Resize { width: w,height: h },draw,input)
+            let _ = s.step_with(a,mut sh,ui.OutlineText {},draw)
+            assert s.rect_of(page) is .Some(r) && r.w == std.num.min(CONTENT_MAX,w - (if w < COMPACT { 24.0 } else { 48.0 }))
+            if w < COMPACT { assert s.rect_of(editor) is .None }
+            else { assert s.rect_of(editor) is .Some(box) && box.w > w * 0.45 }
+        }
+        let .Some(hit) = s.rect_of(editor.child("heading").child("advanced")) else { assert false; return }
+        let x = hit.x + 10.0
+        let y = hit.y + 10.0
+        s.input_with(mut a,.Move { x,y },draw,input)
+        let _ = s.step_with(a,mut sh,ui.OutlineText {},draw)
+        let fs: Vec<ui.LayoutFinding> = []
+        ui.lint_layout_invariance(before,ui.snapshot_rects(s,ids),0.01,mut fs)
+        assert fs.len() == 0
+        s.input_with(mut a,.Down { x,y },draw,input)
+        s.input_with(mut a,.Up { x,y },draw,input)
+        assert a.messages.len() == 1 && a.messages[0] is .Advanced
+        a.messages = []
+        let _ = s.step_with(a,mut sh,ui.OutlineText {},draw)
+        let .Some(rail) = s.rect_of(editor.index(0).child("stage").child("dpi").child("action")) else { assert false; return }
+        let mid = rail.x + rail.w * 0.5
+        s.input_with(mut a,.Down { x: mid,y: rail.y + 10.0 },draw,input)
+        s.input_with(mut a,.Up { x: mid,y: rail.y + 10.0 },draw,input)
+        assert a.messages.len() > 0 && a.messages[0] is .Dpi(0,0,"2250")
+        assert a.queued is .None
+        a.messages = []
+        let field = editor.index(2).child("stage").child("axis0")
+        s.input_with(mut a,.Focus { id: field },draw,input)
+        s.input_with(mut a,.Key { key: .Char { ch: 97 },mods: ui.Mods { cmd: true } },draw,input)
+        s.input_with(mut a,.Commit { text: "1287" },draw,input)
+        assert a.messages.len() == 1 && a.messages[0] is .Dpi(2,0,"1287")
+        let update = a.messages[0].clone()
+        a.change(move update)
+        assert a.table.axis(2,0) == 1287 && a.table.axis(2,1) == 1287 && a.queued is .None
+        a.messages = []
+        s.input_with(mut a,.Key { key: .Char { ch: 43 },mods: ui.Mods { cmd: true,shift: true } },draw,input)
+        assert a.messages.len() == 1 && a.messages[0] is .Zoom(100)
+    }
+}
+test "compact editor keeps all five DPI fields and the mapping choices above Apply" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let a = App { demo: true,reduced: true }
+        a.accept(Report { job: Job {},result: .Ok(demo_mouse()) })
+        let sh = ui.Window.headless(.Light)
+        let page = ui.key("root").child("page")
+        for tab in [0u64,2] {
+            a.tab = tab
+            let s = ui.Scene.new<Msg>(620.0,650.0)
+            let _ = s.step_with(a,mut sh,ui.OutlineText {},draw)
+            let scroll = page.child("scroll$tab")
+            let editor = scroll.child("single").child("editor")
+            let last = if tab == 0 { editor.index(4).child("stage").child("axis0") } else { editor.child("pair").child("dpi") }
+            let .Some(area) = s.rect_of(scroll) else { assert false; return }
+            assert s.rect_of(last) is .Some(r) && r.bottom() <= area.bottom()
+            assert s.rect_of(page.child("footer").child("apply")) is .Some(r) && r.y >= area.bottom() && r.bottom() <= 650.0
+        }
+    }
+}
+test "both palettes, compact and desktop tabs settle without layout or contrast issues" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let a = App { demo: true,reduced: true }
+        a.accept(Report { job: Job {},result: .Ok(demo_mouse()) })
+        for p in [dark(),light()] {
+            a.p = p
+            let sh = ui.Window.headless(p.palette())
+            for w in [414.0f32,620.0,720.0,940.0,1180.0,1920.0] {
+                for tab in 0..5 {
+                    a.tab = tab
+                    let s = ui.Scene.new<Msg>(w,800.0)
+                    s.prefer(.Instant)
+                    let _ = s.step_with(a,mut sh,ui.OutlineText {},draw)
+                    assert sh.core.gpu.error is .None && sh.core.fb.runs.len() > 0
+                    let fs = findings(s,p.palette())
+                    for f in fs { provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("$w $tab ${f.rule.slug()} ${f.detail} ${f.measured}/${f.limit}") } }
+                    assert fs.len() == 0
+                    let _ = s.step_with(a,mut sh,ui.OutlineText {},draw)
+                    let allocs = std.perf.heap_allocs()
+                    for i in 1..61 {
+                        s.input_with(mut a,.Tick { now_ns: i * FRAME_NS },draw,input)
+                        let k = s.step_with(a,mut sh,ui.OutlineText {},draw)
+                        assert k is .Idle && !s.wants_frame_now()
+                    }
+                    assert std.perf.heap_allocs() == allocs
+                }
+            }
+        }
+    }
+}

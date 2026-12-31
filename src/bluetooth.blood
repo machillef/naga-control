@@ -1,0 +1,66 @@
+namespace naga
+
+struct Ble {
+    h: u64 = 0
+    tx: Vec<u8> = []
+    notify: Vec<u8> = []
+    rx: u64 = 0
+    pipe: u64 = 0
+    event: u64 = 0
+    id: u8 = 48
+    until: u64 = 0
+}
+fn hex_value(text: str) -> Option<u64> {
+    if text.len() == 0 || text.len() > 16 { return .None }
+    let value = 0u64
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let n = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        value = (value << 4) | n.to_u64()
+    }
+    .Some(value)
+}
+struct Reply { id: u8, size: Option<u64> = .None, data: Vec<u8> = [] }
+fn Reply.accept(mut r: Reply, b: [u8]) -> Result<bool, str> {
+    if r.size is .Some(n) {
+        for x in b { if r.data.len() < n { r.data.push(x) } }
+        return .Ok(r.data.len() == n)
+    }
+    if (b.len != 8 && b.len != 20) || b[0] != r.id { return .Ok(false) }
+    if b[7] != 2 { return .Err("Bluetooth status ${b[7]}") }
+    r.size = .Some(b[1].to_u64())
+    .Ok(b[1] == 0)
+}
+fn remaining(end: u64) -> Result<u64, str> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= end { return .Err("Bluetooth timeout. Refresh before retrying.") }
+    .Ok((end - now) / 1000 + 1)
+}
+fn Ble.exchange(mut b: Ble, k: [u8; 4], body: [u8]) -> Result<Vec<u8>, str> needs { Bluetooth, std.sys.Clock } {
+    let _ = remaining(b.until)?
+    b.id = b.id.wrapping_add(1)
+    let reply = Reply { id: b.id }
+    b.write([b.id, body.len.to_u8(), 0, 0, k[0], k[1], k[2], k[3]])?
+    let at = 0u64
+    while at < body.len {
+        let to = std.num.min(at + 20, body.len)
+        b.write(body[at..to])?
+        at = to
+    }
+    let end = std.num.min(b.until, std.sys.Clock.now() + 3_000_000_000)
+    loop {
+        let data = b.receive(end)?
+        if reply.accept(data.view_of())? { return .Ok(move reply.data) }
+    }
+}
+fn bluetooth(job: Job, mut r: Report) -> Result<Mouse, str> needs { Bluetooth, Hid, std.sys.Clock, std.sys.Process } {
+    let l = Link { mode: .Bluetooth }
+    l.ble.id = (std.sys.Clock.now() % 256).to_u8()
+    l.ble.until = std.sys.Clock.now() + 15_000_000_000
+    defer l.ble.close()
+    l.address = l.ble.connect()?
+    l.limited = std.os.target() == .Linux
+    let result = l.process(job, mut r.verified)
+    r.steps = move l.steps
+    move result
+}
