@@ -31,6 +31,23 @@ jobs:
           "CARGO_ENCODED_RUSTFLAGS=$flags" >> $env:GITHUB_ENV
           "CARGO_PROFILE_RELEASE_STRIP=symbols" >> $env:GITHUB_ENV
       - run: cargo +stable fmt --check
+      # PRs can reuse dependencies. Main always builds from scratch and seeds the cache.
+      - &rust-version
+        id: rust
+        shell: bash
+        run: echo "version=$(rustc +stable -V)" >> "$GITHUB_OUTPUT"
+      - &restore-deps
+        name: Look up Rust dependencies
+        id: deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: ${{ github.event_name == 'push' }}
+          key: release-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config*', '.github/workflows/ci.yml') }}
+          path: &dependency-paths |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target/release/build/*
+            !target/release/build/naga-control*
       - run: cargo +stable clippy --locked --release --all-targets -- -D warnings
       - run: cargo +stable test --locked --release
       - name: Package and verify Windows x64
@@ -46,6 +63,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - &save-deps
+        name: Cache Rust dependencies
+        if: github.event_name == 'push' && steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+          path: *dependency-paths
 
   linux:
     name: Linux Rust checks
@@ -57,6 +81,9 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component clippy
+      - *rust-version
+      - *restore-deps
       - run: cargo +stable clippy --locked --release --all-targets -- -D warnings
       - run: cargo +stable test --locked --release
       - run: cargo +stable build --locked --release
+      - *save-deps
