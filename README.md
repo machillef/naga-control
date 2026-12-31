@@ -11,11 +11,6 @@ Naga Control 0.2.0 is a native [Blood](https://github.com/anomalyco/blood) deskt
 
 *The [screenshots on GitHub](https://github.com/machillef/naga-control#screenshots) show the Linux app in `--demo` mode with a simulated mouse.*
 
-## v0.1.0 vs. `main`
-
-- **`v0.1.0` (tagged release):** The earlier Rust build for Windows Bluetooth LE only.
-- **`main` (0.2.0):** Migrated to Blood (`src/*.blood`) for Windows and Linux, adding 2.4 GHz receiver support and the Power (sleep timer) tab. There is no tagged `0.2.0` release yet.
-
 ## Supported features and limits
 
 On **Refresh**, the app tries the 2.4 GHz receiver (`1532:00E8`, HID interface `3`) first, then a paired Bluetooth LE mouse. Edits stay with the mouse and connection that loaded them. Wake the mouse and click **Refresh** after switching modes.
@@ -28,10 +23,14 @@ On **Refresh**, the app tries the 2.4 GHz receiver (`1532:00E8`, HID interface `
 
 Linux uses BlueZ (`busctl` and `sd-bus`) to find a paired **Naga V3 Pro** or **Razer Naga V3 Pro**. Windows looks for `068E:00E9` over Bluetooth. The app keeps separate lighting presets for each connection.
 
-## Download
+## Get Naga Control
 
-- **Blood `main` builds (unsigned Windows x64):** Download the artifact named for the commit from a successful [CI run on `main`](https://github.com/machillef/naga-control/actions/workflows/ci.yml?query=branch%3Amain). Artifacts contain the ZIP and its SHA-256 file and expire after seven days.
-- **Tagged releases (`v0.1.0`, Rust/BLE-only):** Download the Windows x64 ZIP and matching SHA-256 file from [GitHub Releases](https://github.com/machillef/naga-control/releases/latest).
+**0.2.0 is on `main`.** [Build from source](#build-and-run) on Linux or Windows. For an unsigned Windows x64 build, download the artifact from a successful [CI run on `main`](https://github.com/machillef/naga-control/actions/workflows/ci.yml?query=branch%3Amain). Artifacts expire after seven days.
+
+[GitHub Releases](https://github.com/machillef/naga-control/releases/latest) still lists **v0.1.0**, the older Windows Rust app with Bluetooth LE only.
+
+<details>
+<summary>Verify and run the Windows 0.2.0 ZIP</summary>
 
 Extract the Actions artifact first. Compare the hash of the app ZIP with its `.sha256` file before unpacking the app:
 
@@ -40,7 +39,9 @@ Get-FileHash .\naga-control-windows-x64.zip -Algorithm SHA256
 Get-Content .\naga-control-windows-x64.zip.sha256
 ```
 
-For `v0.1.0`, use the versioned filenames from the release. Run `naga-control.exe --demo` from the extracted Blood build to try the controls without touching your mouse. Omit `--demo` to connect.
+Run `.\naga-control.exe --demo` from the extracted folder to try the controls without touching your mouse. Omit `--demo` to connect.
+
+</details>
 
 ## Screenshots
 
@@ -64,17 +65,21 @@ Run one instance at a time and close other mouse configuration tools first. The 
 - **Performance:** Shows last-operation configuration timings in milliseconds (not pointer latency or polling rate). **Copy trace** copies the trace to the clipboard.
 - **Scaling:** Follows display scaling. Use `Ctrl`+`+` / `Ctrl`+`-` to zoom (80%–150%) and `Ctrl`+`0` to reset.
 
-### Local lighting presets
+<details>
+<summary>Where lighting presets are saved and how to retry a failed save</summary>
 
 After verifying a lighting change, the app saves the preset per mouse and zone in `%LOCALAPPDATA%\NagaControl` on Windows or `$XDG_DATA_HOME/NagaControl` (default `~/.local/share/NagaControl`) on Linux. It saves Off, Static, Spectrum and Wave. Wave presets include direction and speed. Older five-byte files use the original defaults.
 
 If another zone fails to load, the verified preset still gets saved. **Retry local saves** retries pending files from any tab without sending mouse commands. Until the save succeeds, **Load saved** may show an older preset. Closing during a write waits for verification and saving. If saving fails, retry or explicitly discard the pending saves.
 
+</details>
+
 ## Build and run
 
 Requires **Blood 0.0.28** on x86-64. Keep the toolchain outside the source directory. All app logic, UI, and protocol code live in `src/*.blood`; native OS libraries provide graphics, Bluetooth, and HID access. Run from the repo root or keep `assets/` next to the binary. Pass `--demo` for an in-memory simulated mouse (skips preset files).
 
-### Windows
+<details>
+<summary>Windows</summary>
 
 Use an x64 Visual Studio developer PowerShell with the Windows SDK and LLVM. Extract [HIDAPI 0.16.0](https://github.com/libusb/hidapi/releases/tag/hidapi-0.16.0) (`hidapi-win.zip`) outside this repo and set `HIDAPI_ROOT` to the folder containing `x64`. See the [CI workflow](https://github.com/machillef/naga-control/blob/main/.github/workflows/ci.yml) for checksums and SDK discovery.
 
@@ -88,7 +93,10 @@ blood build --frozen -o naga-control.exe
 .\naga-control.exe --demo
 ```
 
-### Linux and Omarchy
+</details>
+
+<details>
+<summary>Linux and Omarchy</summary>
 
 Install Clang 19+, LLD, HIDAPI (`hidraw`), `libsystemd`, Vulkan, and the [Blood 0.0.28 UI Linux dependencies](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/ui) (including `wgpu-native` v29.0.1.1, FreeType, Fontconfig, HarfBuzz, XCB, xkbcommon, Wayland headers, and D-Bus). See the [CI workflow](https://github.com/machillef/naga-control/blob/main/.github/workflows/ci.yml) for the Ubuntu package list and `wgpu-native` checksum. For Bluetooth, pair and connect with BlueZ first. The UI uses Inter if installed.
 
@@ -113,7 +121,12 @@ Reload with `sudo udevadm control --reload-rules`, reconnect the receiver, and r
 env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET ./naga-control
 ```
 
+</details>
+
 ## Verification and read-only traces
+
+<details>
+<summary>Run tests, render the demo and package a Windows build</summary>
 
 These checks need no hardware (on Windows, keep `BLOOD_TEST_COHORT=0` and run `.\naga-control.exe`):
 
@@ -135,6 +148,8 @@ python -I .github/package.py
 ```
 
 This checks architecture and rejects embedded local build paths, bundles `hidapi.dll`, images, `README.md`, and notices, and writes `dist/naga-control-windows-x64.zip` plus its `.sha256` file.
+
+</details>
 
 For a **read-only** hardware trace, close the app and run from the repo or extracted ZIP folder:
 
