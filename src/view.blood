@@ -14,8 +14,8 @@ fn button(mut v: ui.View<Msg>, p: Palette, key: str, text: str, w: ui.Sizing, ac
     let fg = if !enabled { p.muted } else if active { p.accent_ink } else { p.text }
     let style = v.style(ui.Style { font: ui.Font.aligned(T_SMALL,FACE_STRONG,.Center), color: .Some(ink(fg)),
         bg: .Some(ink(bg)), radius: RADIUS_SMALL, pad: ui.Insets.xy(SP2,BUTTON_PAD),
-        hover_bg: .Some(if active { ui.Color.mix_srgb(ink(bg),ink(p.text),0.14) } else { ink(p.hover) }),
-        pressed_bg: .Some(ui.Color.mix_srgb(ink(bg),ink(fg),0.18)) })
+        hover_bg: .Some(ink(if active { button_mix(bg,p.text,0.14,fg) } else { p.hover })),
+        pressed_bg: .Some(ink(button_mix(bg,fg,0.18,fg))) })
     if enabled { v.button_box(key,text,w,.Fixed(HIT),style,move msg) }
     else {
         v.col(key,ui.Box { w, h: .Fixed(HIT), style, align: .Center }) { mut v =>

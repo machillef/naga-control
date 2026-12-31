@@ -74,6 +74,8 @@ jobs:
           cd "$env:RUNNER_TEMP\portable"
           $run = Start-Process .\naga-control.exe -ArgumentList '--demo','--trace' -Wait -PassThru
           if ($run.ExitCode -ne 0 -or !(Test-Path naga-trace.txt)) { throw 'Portable demo failed' }
+          $run = Start-Process "$PWD\naga-control.exe" -WorkingDirectory $env:RUNNER_TEMP -ArgumentList '--demo','--inspect' -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw 'Cannot load the portable app from another directory' }
       - name: Upload verified package
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'machillef/naga-control' && !github.event.repository.private
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

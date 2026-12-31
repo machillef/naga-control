@@ -57,6 +57,11 @@ fn light() -> Palette {
         accent_ink: 0xFFFFFF, blue: 0x2B67B0, amber: 0x8A5B00, red: 0xA93535 }
 }
 fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+fn button_mix(bg: u32, tint: u32, amount: f32, text: u32) -> u32 {
+    let c = ui.Color.mix_srgb(ink(bg),ink(tint),amount)
+    let rgb = ui.linear_to_srgb_u8(c.r).to_u32() * 65536 + ui.linear_to_srgb_u8(c.g).to_u32() * 256 + ui.linear_to_srgb_u8(c.b).to_u32()
+    if ui.tokens.contrast_ratio(text,rgb) >= 4.5 { rgb } else { bg }
+}
 fn Palette.palette(p: Palette) -> ui.tokens.Theme { if p.light { .Light } else { .Dark } }
 fn palette_from(text: str) -> Palette {
     let is_light: Option<bool> = .None
@@ -88,6 +93,7 @@ fn palette_from(text: str) -> Palette {
             _ => {}
         }
     }
+    if ui.tokens.contrast_ratio(p.text,p.hover) < 4.5 { return fallback }
     for surface in [p.page,p.panel,p.raised] {
         if ui.tokens.contrast_ratio(p.text,surface) < 4.5 { return fallback }
         if ui.tokens.contrast_ratio(p.muted,surface) < 4.5 { p.muted = fallback.muted }

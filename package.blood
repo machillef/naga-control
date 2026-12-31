@@ -18,7 +18,7 @@ Package {
     ]
     ffi: .Some { value: Ffi {
         symbols: ["hid_*", "memcpy", "sd_bus_*", "socketpair", "close", "strcmp", "CM_Get_Device_Interface_ListW",
-            "CreateFileW", "CloseHandle", "CreatePipe", "PeekNamedPipe", "ReadFile", "WriteFile",
+            "CreateFileW", "GetModuleFileNameW", "CloseHandle", "CreatePipe", "PeekNamedPipe", "ReadFile", "WriteFile",
             "BluetoothGATT*", "naga_notify"]
         linux: Link { libs: ["hidapi-hidraw", "systemd"] }
         windows: Link {

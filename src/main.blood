@@ -36,7 +36,7 @@ fn trace(r: Report) -> str {
     move out
 }
 fn mode_name(mode: Mode) -> str { match mode { .Radio => "2.4 GHz", .Bluetooth => "Bluetooth", .Demo => "Demo" } }
-layer Desktop = { Wire, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.WindowHost, std.tasks.Tasks }
+layer Desktop = { Wire, Executable, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.WindowHost, std.tasks.Tasks }
 
 fn worker(jobs: std.sync.Receiver<Job>, move results: std.sync.Sink<Report>, demo: bool) needs { Wire, std.sys.Process } {
     defer std.sync.Sink.release(move results)
@@ -46,18 +46,25 @@ fn worker(jobs: std.sync.Receiver<Job>, move results: std.sync.Sink<Report>, dem
         if results.send(execute(j,demo,mut sim)) is .Err(_) { break }
     }
 }
-fn photos(mut a: App, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
-    let exe = std.os.argv0_bytes() ?? return
-    let path = exe.to_str() ?? ""
+fn photos(mut a: App, mut sh: ui.Window) -> bool needs { Executable, ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    let path = ""
     // A launcher symlink or PATH invocation may put argv[0] outside the installation.
-    if std.os.target() == .Linux { path = std.sys.Fs.read_link("/proc/self/exe") ?? path }
-    let dir = std.path.parent(path) ?? "."
+    if std.os.target() == .Windows {
+        let buf = Vec.filled(32768,0u16)
+        let n = Executable.filename(0,mut buf.view_of_mut(),32768).to_u64()
+        if n > 0 && n < buf.len() { path = std.sys.utf16_slice_to_utf8(buf[0..n]) ?? "" }
+    } else { path = std.sys.Fs.read_link("/proc/self/exe") ?? "" }
+    if path == "" && std.os.argv0_bytes() is .Some(exe) { path = exe.to_str() ?? "" }
+    let dir = std.path.parent_in(std.path.host_flavor(),path) ?? "."
+    let ok = true
     for i in 0..2 {
         let file = if i == 0 { "mouse-top.png" } else { "mouse-plates.png" }
-        let raw = std.sys.Fs.read("$dir/assets/$file") ?? (std.sys.Fs.read("assets/$file") ?? continue)
-        let pic = image.png_decode(raw.view_of(),image.Caps { max_pixels: 1200000 },.Libpng) ?? continue
-        a.photos[i] = sh.upload_image(pic.pixels.view_of(),pic.w.to_u64(),pic.h.to_u64())
+        let raw = std.sys.Fs.read("$dir/assets/$file") ?? (std.sys.Fs.read("assets/$file") ?? [])
+        if (try image.png_decode(raw.view_of(),image.Caps { max_pixels: 1200000 },.Libpng)) is .Ok(pic) {
+            a.photos[i] = sh.upload_image(pic.pixels.view_of(),pic.w.to_u64(),pic.h.to_u64())
+        } else { ok = false }
     }
+    ok
 }
 fn window(mut a: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Report>, check_live: bool) -> u8 needs { Desktop } {
     let r = ui.app.Runner.open<ui.app.Main,Msg>()
@@ -118,7 +125,7 @@ fn window(mut a: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Rep
         }
         let changed = a.anim.advance(now)
         if !loaded {
-            loaded = r.with_window(ui.app.MAIN) { mut sh => photos(mut a,mut sh) }
+            loaded = r.with_window(ui.app.MAIN) { mut sh => let _ = photos(mut a,mut sh) }
             changed = true
         }
         if a.messages.len() > 0 {
@@ -237,7 +244,7 @@ fn start(args: Vec<str>) -> u8 needs { Desktop } {
     })
 }
 pub fn main() -> u8 {
-    provide { Hid, Bluetooth, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { Hid, Bluetooth, Executable, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks } {
         start(std.os.args())
     }
 }

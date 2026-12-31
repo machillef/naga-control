@@ -100,6 +100,13 @@ test "invalid DPI cannot apply, linked axes and lighting drafts remain local" {
     }
 }
 test "theme accepts named and ANSI colors and rejects unreadable pairs" {
+    assert palette_from("mode = 'dark'\nforeground = '#909090'") == dark()
+    for p in [light(),dark(),palette_from("foreground = '#999999'")] {
+        assert ui.tokens.contrast_ratio(p.text,p.hover) >= 4.5
+        assert ui.tokens.contrast_ratio(p.text,button_mix(p.raised,p.text,0.18,p.text)) >= 4.5
+        assert ui.tokens.contrast_ratio(p.accent_ink,button_mix(p.accent,p.accent_ink,0.18,p.accent_ink)) >= 4.5
+        assert ui.tokens.contrast_ratio(p.accent_ink,button_mix(p.accent,p.text,0.14,p.accent_ink)) >= 4.5
+    }
     assert palette_from("mode = 'light'").light
     assert palette_from("mode = 'dark'\ncolor2 = '#AAFFBB'").accent == 0xAAFFBB
     assert palette_from("mode = 'light'\nforeground = '#FFFFFF'") == light()
@@ -330,6 +337,11 @@ test "120 Hz gauge samples preserve velocity on interruption and settle" {
         }
     }
     assert !m.active() && m.at(0) == 1.0
+    // The runner advances its clock before processing new messages or worker results.
+    let wake = 10_000_000_000u64
+    assert !m.advance(wake)
+    m.target(0,0.0)
+    assert m.advance(wake + FRAME_NS) && m.at(0) > 0.85 && m.at(0) < 1.0
 }
 
 fn input(mut a: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {

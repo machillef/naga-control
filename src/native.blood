@@ -1,5 +1,10 @@
 namespace naga
 
+extern service Executable {
+    @target(os: "windows")
+    fn filename(module: u64, @ptr mut path: [u16], capacity: u32) -> u32 = "GetModuleFileNameW"
+}
+
 @repr(C)
 struct NotifyEvent {
     handle: u16 = 0

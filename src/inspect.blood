@@ -61,8 +61,8 @@ fn render(mut a: App, path: str, w: f32, h: f32) -> u8 needs { Desktop } {
         if made is .None { return 2 }
         let _ = sh.font(FACE_TEXT,"Inter",0)
         let _ = sh.font(FACE_STRONG,"Inter",2)
-        photos(mut a,mut sh)
     }
+    if !photos(mut a,mut sh) { std.sys.Stdio.eprintln("Cannot load mouse illustrations"); return 2 }
     let ok = true
     for t in 0..5 {
         a.tab = t
