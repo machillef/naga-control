@@ -1,45 +1,82 @@
 # Naga Control
 
-Naga Control 0.2.0 is a native [Blood](https://github.com/anomalyco/blood) desktop
-app for one Razer Naga V3 Pro on Windows or Linux. It runs without Synapse.
-On refresh the app tries the 2.4 GHz receiver (1532:00E8, HID interface 3), then paired Bluetooth
-LE (068E:00E9). Edits stay on the connection that loaded the settings.
-Wake the mouse and refresh after switching modes.
+Naga Control 0.2.0 is a native [Blood](https://github.com/anomalyco/blood) desktop app for configuring a single Razer Naga V3 Pro on Windows or Linux without Synapse.
 
-The receiver supports battery, DPI stages, buttons, lighting and the sleep
-timer on both platforms. Bluetooth on Linux uses BlueZ and supports battery,
-DPI and the sleep timer only. The receiver and Bluetooth have separate local
-lighting presets. The Blood build has been tested with a physical receiver
-on Linux. Windows receiver I/O, both Bluetooth transports and all writes
-still need hardware verification on this build. The existing v0.1.0 download
-is Bluetooth-only and predates this migration.
+> **Tested on hardware so far: only reads over the 2.4 GHz receiver on Linux.**
+> Writes, Bluetooth on both platforms and Windows device access still need verification with a real mouse on this Blood build.
+>
+> Tried it? [Open an issue](https://github.com/machillef/naga-control/issues/new) with your OS, connection type, app version and what worked or failed. Remove serial numbers, addresses and personal paths from any logs or screenshots. For security reports, follow [SECURITY.md](https://github.com/machillef/naga-control/blob/main/SECURITY.md).
+
+![Sensitivity: five DPI stages with stage 3 active at 1600 DPI](docs/images/sensitivity.png)
+
+*The [screenshots on GitHub](https://github.com/machillef/naga-control#screenshots) show the Linux app in `--demo` mode with a simulated mouse.*
+
+## v0.1.0 vs. `main`
+
+- **`v0.1.0` (tagged release):** The earlier Rust build for Windows Bluetooth LE only.
+- **`main` (0.2.0):** Migrated to Blood (`src/*.blood`) for Windows and Linux, adding 2.4 GHz receiver support and the Power (sleep timer) tab. There is no tagged `0.2.0` release yet.
+
+## Supported features and limits
+
+On **Refresh**, the app tries the 2.4 GHz receiver (`1532:00E8`, HID interface `3`) first, then a paired Bluetooth LE mouse. Edits stay with the mouse and connection that loaded them. Wake the mouse and click **Refresh** after switching modes.
+
+| Connection | Battery level | DPI and sleep timer | Lighting and buttons |
+| --- | --- | --- | --- |
+| 2.4 GHz receiver, Linux or Windows | Read | Edit | Edit |
+| Bluetooth LE, Linux (BlueZ) | Read | Edit | Unavailable |
+| Bluetooth LE, Windows | Read | Edit | Edit |
+
+Linux uses BlueZ (`busctl` and `sd-bus`) to find a paired **Naga V3 Pro** or **Razer Naga V3 Pro**. Windows looks for `068E:00E9` over Bluetooth. The app keeps separate lighting presets for each connection.
 
 ## Download
 
-For the Blood version, build from source or use a verified Windows x64
-[main branch build](https://github.com/machillef/naga-control/actions/workflows/ci.yml?query=branch%3Amain).
-For tagged versions, get the Windows x64 ZIP and its matching SHA-256 file from
-[GitHub Releases](https://github.com/machillef/naga-control/releases/latest).
-Compare the output of `Get-FileHash .\<filename>.zip -Algorithm SHA256` with
-the checksum before extracting the ZIP. Run `naga-control.exe` from the
-extracted folder. The executable is unsigned.
+- **Blood `main` builds (unsigned Windows x64):** Download the artifact named for the commit from a successful [CI run on `main`](https://github.com/machillef/naga-control/actions/workflows/ci.yml?query=branch%3Amain). Artifacts contain the ZIP and its SHA-256 file and expire after seven days.
+- **Tagged releases (`v0.1.0`, Rust/BLE-only):** Download the Windows x64 ZIP and matching SHA-256 file from [GitHub Releases](https://github.com/machillef/naga-control/releases/latest).
+
+Extract the Actions artifact first. Compare the hash of the app ZIP with its `.sha256` file before unpacking the app:
+
+```powershell
+Get-FileHash .\naga-control-windows-x64.zip -Algorithm SHA256
+Get-Content .\naga-control-windows-x64.zip.sha256
+```
+
+For `v0.1.0`, use the versioned filenames from the release. Run `naga-control.exe --demo` from the extracted Blood build to try the controls without touching your mouse. Omit `--demo` to connect.
+
+## Screenshots
+
+![Lighting: the wheel is selected for a static color and brightness adjustment](docs/images/lighting.png)
+
+![Buttons: top and side plate mappings, with the immediate presets below](docs/images/buttons.png)
+
+![Power: 84% battery and a five-minute sleep timer](docs/images/power.png)
+
+## Using the app and safety notes
+
+> **Two presets write immediately:** **Forward / Back** remaps the two top DPI buttons and **Restore DPI up / down** restores their factory actions. Neither waits for **Apply mapping**. A disconnect can leave just one button changed. If a write fails, refresh and check the mouse before retrying. There is no automatic retry or rollback.
+
+Run one instance at a time and close other mouse configuration tools first. The app refreshes once a minute when there are no pending edits. **Refresh** and closing the window ask before discarding edits. After a disconnect, **Try again** and automatic retries keep drafts if the mouse and original settings still match. A conflict pauses retries. Reconnect the original mouse and click **Try again**, or use **Refresh** to discard drafts.
+
+- **Sensitivity:** Up to five stages, 100–50,000 DPI. **Active** marks the mouse's current stage; **Next** marks the stage that becomes active on **Apply DPI**. Highlighted numbers mark unsaved edits. Open **X / Y axes** and toggle **Linked** for separate X and Y values. Applying writes all edited stages together.
+- **Power:** Sleep timer from 1 to 15 minutes of inactivity. **Apply timer** checks the current value before writing and reads it back to verify.
+- **Lighting:** Select the wheel, logo or side panel. A dot marks each edited zone. **Apply lighting** writes the selected zone. Off, Spectrum and Wave can affect the other zones too. Effects can reset after sleep or power loss. Use **Load saved** to preview a preset, then **Apply lighting** to restore it. Connecting never replays presets.
+- **Buttons:** Remap the top buttons (Front, Rear, Wheel), 2-side, 12-side, and 6-side plates to mouse actions (Back, Forward, DPI up, DPI down, Middle click) or keyboard shortcuts (`A–Z`, `0–9`, common navigation/punctuation keys, `F1–F12`, with `Ctrl`, `Shift`, `Alt`).
+  - Individual changes require **Apply mapping**. Both **Live** and **Stored** values are shown and verified before and after writing. If they differ and the live action is known, **Use live action for both** stages it for **Apply mapping**. **Undo last change** restores both previous values for the last individual remap in the session on the same mouse and slot.
+- **Performance:** Shows last-operation configuration timings in milliseconds (not pointer latency or polling rate). **Copy trace** copies the trace to the clipboard.
+- **Scaling:** Follows display scaling. Use `Ctrl`+`+` / `Ctrl`+`-` to zoom (80%–150%) and `Ctrl`+`0` to reset.
+
+### Local lighting presets
+
+After verifying a lighting change, the app saves the preset per mouse and zone in `%LOCALAPPDATA%\NagaControl` on Windows or `$XDG_DATA_HOME/NagaControl` (default `~/.local/share/NagaControl`) on Linux. It saves Off, Static, Spectrum and Wave. Wave presets include direction and speed. Older five-byte files use the original defaults.
+
+If another zone fails to load, the verified preset still gets saved. **Retry local saves** retries pending files from any tab without sending mouse commands. Until the save succeeds, **Load saved** may show an older preset. Closing during a write waits for verification and saving. If saving fails, retry or explicitly discard the pending saves.
 
 ## Build and run
 
-Use Blood **0.0.28** on x86-64. Keep its toolchain outside the source
-directory. All application code, including the UI and device protocols, is
-in `src/*.blood`. The native host and OS libraries provide graphics,
-Bluetooth and HID access. Run from the repository root or copy `assets/`
-next to the executable. `--demo` uses an in-memory mouse and skips preset
-files. Omit it to read the real device.
+Requires **Blood 0.0.28** on x86-64. Keep the toolchain outside the source directory. All app logic, UI, and protocol code live in `src/*.blood`; native OS libraries provide graphics, Bluetooth, and HID access. Run from the repo root or keep `assets/` next to the binary. Pass `--demo` for an in-memory simulated mouse (skips preset files).
 
 ### Windows
 
-Use an x64 Visual Studio developer PowerShell with the Windows SDK and LLVM.
-Download [HIDAPI 0.16.0](https://github.com/libusb/hidapi/releases/tag/hidapi-0.16.0)
-and extract `hidapi-win.zip` outside this directory. Set `HIDAPI_ROOT` to
-the folder containing `x64`. For the exact archive checksums and SDK paths
-see [CI](.github/workflows/ci.yml).
+Use an x64 Visual Studio developer PowerShell with the Windows SDK and LLVM. Extract [HIDAPI 0.16.0](https://github.com/libusb/hidapi/releases/tag/hidapi-0.16.0) (`hidapi-win.zip`) outside this repo and set `HIDAPI_ROOT` to the folder containing `x64`. See the [CI workflow](https://github.com/machillef/naga-control/blob/main/.github/workflows/ci.yml) for checksums and SDK discovery.
 
 ```powershell
 $env:LIB = "$env:HIDAPI_ROOT\x64;$env:LIB"
@@ -53,11 +90,7 @@ blood build --frozen -o naga-control.exe
 
 ### Linux and Omarchy
 
-Install Clang 19+, LLD, HIDAPI (hidraw), libsystemd, Vulkan and the
-[Blood UI Linux dependencies](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/ui)
-including wgpu-native v29, FreeType, Fontconfig, HarfBuzz, XCB, xkbcommon
-and Wayland headers. For Bluetooth, pair and connect with BlueZ first.
-Discovery uses `busctl`. The UI uses Inter if available.
+Install Clang 19+, LLD, HIDAPI (`hidraw`), `libsystemd`, Vulkan, and the [Blood 0.0.28 UI Linux dependencies](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/ui) (including `wgpu-native` v29.0.1.1, FreeType, Fontconfig, HarfBuzz, XCB, xkbcommon, Wayland headers, and D-Bus). See the [CI workflow](https://github.com/machillef/naga-control/blob/main/.github/workflows/ci.yml) for the Ubuntu package list and `wgpu-native` checksum. For Bluetooth, pair and connect with BlueZ first. The UI uses Inter if installed.
 
 ```sh
 blood pkg fetch
@@ -65,90 +98,24 @@ blood build --frozen -o naga-control
 ./naga-control --demo
 ```
 
-The Linux UI follows Omarchy theme changes. Use `--light` or
-`--no-omarchy-theme` to select a built-in palette. A local
-`~/.config/naga-control/theme.toml` can override colors using hex values.
-Set `follow_omarchy = true` to layer these on top of the desktop palette.
-`--omarchy-theme` also enables sync in demo mode. `--reduced-motion`
-disables gauge transitions.
-
-If access to the receiver is denied, put these two lines in
-`/etc/udev/rules.d/70-naga-control.rules` on a systemd desktop.
+If receiver access is denied on a systemd desktop, add `/etc/udev/rules.d/70-naga-control.rules`:
 
 ```udev
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="00e8", ENV{.NAGA_RECEIVER}="1"
 SUBSYSTEM=="hidraw", ENV{.NAGA_RECEIVER}=="1", ATTRS{bInterfaceNumber}=="03", TAG+="uaccess"
 ```
 
-Run `sudo udevadm control --reload-rules`, then reconnect the receiver.
-Run the app as your desktop user. Presets use `$XDG_DATA_HOME/NagaControl`
-or `~/.local/share/NagaControl`. On Omarchy, try
-`env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET ./naga-control`
-if the native Wayland window freezes.
+Reload with `sudo udevadm control --reload-rules`, reconnect the receiver, and run the app as your desktop user.
 
-### Connecting
+**Linux options:** Outside `--demo`, the app follows Omarchy theme colors (`colors.toml` under `$XDG_STATE_HOME/omarchy/current/theme/` or `$XDG_CONFIG_HOME/omarchy/current/theme/`). Override colors with `~/.config/naga-control/theme.toml` (add `follow_omarchy = true` to layer overrides on top of Omarchy). Flags: `--light`, `--no-omarchy-theme`, `--omarchy-theme` (also enables sync in `--demo`), and `--reduced-motion` (otherwise Linux reads GNOME `enable-animations` outside `--demo`). If the native Wayland window freezes on Omarchy, run:
 
-Run one instance at a time. Close other mouse configuration tools before
-connecting. If the mouse is asleep, wake it and select **Refresh**.
-**Refresh and close ask before discarding unsaved edits.** The app refreshes automatically once a
-minute when there are no pending edits. After a connection failure, **Try again**
-and automatic retries keep drafts if the same mouse and edited settings still
-match. A conflict pauses automatic retries. Reconnect the original mouse and
-select **Try again**, or use **Refresh** to
-discard the edits.
+```sh
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET ./naga-control
+```
 
-## Change settings
+## Verification and read-only traces
 
-- **Sensitivity** displays up to five stages. Drag a slider or enter 100 to
-  50,000 DPI. **Active** marks the current stage. **Next** marks the stage
-  that will become active when you select **Apply DPI**. Mint numbers show
-  edits. For independent X and Y values, open **X / Y axes** and click **Linked**.
-  Applying saves all edited stages together.
-- **Power** shows the current sleep timer. Select 1 to 15 minutes of inactivity
-  and choose **Apply timer**. The app checks the current value before writing
-  and reads it back to verify the change. This affects the mouse alone.
-- **Lighting** lets you select the wheel, logo or side panel in the top view.
-  The preview stays local until you select **Apply lighting**. A dot marks
-  each edited zone. Apply saves the selected zone. Some effects affect all
-  zones. The mouse stores brightness, but effects can reset after sleep or
-  power loss. After a verified change, the app saves a versioned preset per
-  mouse and zone under `%LOCALAPPDATA%\NagaControl`. Select **Load saved**
-  to preview it, then **Apply lighting** to restore it. Connecting never
-  replays presets. Wave presets retain direction and speed. Older five-byte
-  files load with the original defaults. Use **Retry local saves** on any tab
-  to retry all pending files, even while disconnected. This saves the last
-  verified effects to disk without sending device commands. Effects such as Pulse
-  cannot be saved locally. Older development builds cannot read new presets.
-  A verified preset belongs to the zone you applied it to. Changes to other
-  zones do not replace their pending saves. If reading another zone fails
-  after verification, the app still saves your selected preset or offers a
-  local retry. Reconnect to check the remaining zones.
-  **Load saved** can still preview an older file while a replacement is pending.
-  Closing during a lighting change waits for verification and local saving.
-  If a save fails, keep the app open to retry or discard the pending saves.
-- **Buttons** maps the top buttons, middle click and side plates. The quick
-  preset immediately assigns Forward and Back to the two DPI buttons.
-  **Restore DPI Up / Down** immediately restores their factory actions.
-  Individual changes require **Apply mapping**. The app checks both stored
-  and live mappings before and after writing. Both values are displayed
-  below the slot selector. Choose **Use live action for both** and then
-  **Apply mapping** to replace a different stored mapping. **Undo last change** restores both previous
-  values for the last individual remap in this session.
-- **Performance** shows device configuration times. These timings do not
-  measure pointer latency or polling rate. **Copy trace** copies the last
-  operation to the clipboard.
-
-If a write fails, refresh and check the mouse before retrying. A disconnect
-can leave a preset partially applied. There is no automatic retry or rollback.
-
-The layout follows Windows display scaling. Use Ctrl with plus or minus to
-zoom and Ctrl+0 to reset.
-
-## Verification
-
-The following checks require no mouse. On Windows set `BLOOD_TEST_COHORT=0`
-as above so native test processes can find `hidapi.dll`. Use `.\naga-control.exe`
-instead of `./naga-control`.
+These checks need no hardware (on Windows, keep `BLOOD_TEST_COHORT=0` and run `.\naga-control.exe`):
 
 ```sh
 blood lint --frozen
@@ -159,33 +126,17 @@ blood test --frozen
 ./naga-control --demo --motion-trace
 ```
 
-Tests cover simulated BLE exchanges, stale settings, write verification,
-connection failures and headless UI interactions. Third-party reviews are
-optional and manual. `--motion-trace` samples encoded geometry at 8,333,333 ns
-intervals. A visible `--demo --live-check` checks worker startup, reports
-host frame intervals and waits for five quiet seconds. Presentation is
-limited by the display and compositor.
+Tests cover simulated BLE exchanges, stale settings, write verification, connection failures, and headless UI checks. `--motion-trace` samples encoded geometry every 8,333,333 ns. `--demo --live-check` checks worker startup, reports host frame intervals, and waits for five idle seconds.
 
-CI also builds and checks the Windows x64 ZIP on pull requests. Only pushes
-to the public upstream `main` upload a package. Open the successful CI run
-and download the artifact named for its commit. It contains the ZIP and its
-SHA-256 file and expires after seven days. These builds may share a version
-number. Only GitHub Releases are official releases.
-
-To package a fresh Windows build, point `BLOOD_ROOT` at the extracted
-toolchain directory containing `LICENSE`. Put the matching HIDAPI
-`LICENSE-bsd.txt` at the root of `HIDAPI_ROOT` as in CI. Run with Python 3.11+:
+To package a Windows x64 ZIP after building, set `BLOOD_ROOT` (containing `LICENSE`) and put `LICENSE-bsd.txt` at the root of `HIDAPI_ROOT`, then run with Python 3.11+:
 
 ```powershell
-blood build --frozen -o naga-control.exe
 python -I .github/package.py
 ```
 
-The script checks both binaries for architecture and local build paths,
-bundles the DLL, images and notices, then verifies the archive under `dist/`.
+This checks architecture and rejects embedded local build paths, bundles `hidapi.dll`, images, `README.md`, and notices, and writes `dist/naga-control-windows-x64.zip` plus its `.sha256` file.
 
-For a read-only hardware check, close the app and wait for the Windows
-executable to finish in PowerShell. Run from the repository root.
+For a **read-only** hardware trace, close the app and run from the repo or extracted ZIP folder:
 
 ```powershell
 $trace = Start-Process -FilePath .\naga-control.exe -ArgumentList '--trace' -Wait -PassThru
@@ -193,39 +144,15 @@ if ($trace.ExitCode -notin 0, 1) { throw "No fresh trace. Exit code $($trace.Exi
 Get-Content -LiteralPath .\naga-trace.txt
 ```
 
-Exit code 0 means the reads succeeded. Code 1 means a read failed and the
-log contains diagnostics. Code 2 means writing the log failed and an older
-file may still exist. Linux: `./naga-control --trace`. Bluetooth exchanges
-check a 15-second job deadline. A blocking native call on Windows can
-outlast that deadline. After a
-write timeout the outcome is unknown. Cancellation cannot guarantee a pending
-write stopped. Let the mouse reconnect and verify the values again before
-making another change.
+On Linux, run `./naga-control --trace`. Exit code `0` means reads succeeded; `1` means a read failed (diagnostics are in `naga-trace.txt`); `2` means writing `naga-trace.txt` failed (an older file may remain) or arguments were invalid.
 
-Review traces and screenshots for personal data
-before sharing.
-
-Earlier Windows hardware checks confirmed DPI, lighting and button reads. One
-physical power cycle preserved the selected stage and its DPI values.
-Stored button writes and failure handling have only been tested in simulation
-in this project. A successful readback alone cannot prove persistence.
+Bluetooth jobs enforce a 15-second total deadline (3 seconds per exchange), but a blocking native call on Windows can outlast it. After a write timeout, the outcome is unknown; cancellation cannot guarantee the write stopped. Wait for the mouse to reconnect and re-read values before editing again. Review traces and screenshots for personal data before sharing.
 
 ## Credits and licensing
 
-Copyright (c) 2026 machillef. The original project code is available under
-the [MIT License](LICENSE). This license does not grant rights to third-party
-trademarks or replace third-party licenses.
-
-The Bluetooth implementation uses [OpenSnek's protocol documentation](https://github.com/gh123man/OpenSnek/blob/main/docs/protocol/BLE_PROTOCOL.md)
-and [Naga V3 Pro hardware captures](https://github.com/gh123man/OpenSnek/tree/main/captures/ble/2026-10-18-naga-v3-pro/follow-up)
-as references. [OpenSnek](https://github.com/gh123man/OpenSnek/blob/main/LICENSE)
-is licensed under Apache-2.0.
-
-The bundled [Inter](assets/Inter-OFL.txt) and [JetBrains Mono](assets/JetBrainsMono-OFL.txt)
-fonts retain their respective copyrights and SIL Open Font License 1.1 terms.
-Include both font notices when distributing builds. Blood and HIDAPI retain
-their own licenses. The Windows archive includes their notices in `notices/`.
-
-The mouse illustrations were generated with Nano Banana and show approximate
-control locations. Razer and Naga are trademarks of their respective owners.
-This project is neither affiliated with nor endorsed by Razer.
+- **Project code:** Copyright (c) 2026 machillef. Licensed under the [MIT License](LICENSE).
+- **Bluetooth protocol reference:** [OpenSnek BLE protocol docs](https://github.com/gh123man/OpenSnek/blob/main/docs/protocol/BLE_PROTOCOL.md) and [Naga V3 Pro captures](https://github.com/gh123man/OpenSnek/tree/main/captures/ble/2026-10-18-naga-v3-pro/follow-up) ([Apache-2.0](https://github.com/gh123man/OpenSnek/blob/main/LICENSE)).
+- **Fonts:** [Inter](assets/Inter-OFL.txt) and [JetBrains Mono](assets/JetBrainsMono-OFL.txt), both under the SIL Open Font License 1.1. Keep both notices when redistributing builds.
+- **Dependencies:** Blood and HIDAPI keep their own licenses (bundled under `notices/` in the Windows ZIP).
+- **Artwork:** The mouse illustrations in `assets/` were generated with Nano Banana and show approximate control locations.
+- **Trademarks:** Razer and Naga are trademarks of their respective owners. This project is not affiliated with or endorsed by Razer.
