@@ -1,5 +1,44 @@
 namespace naga
 
+// A private socket pair lets sd-bus encode a signal without a daemon or device.
+@target(os: "linux")
+extern service BusFixture {
+    fn pair(domain: i32, kind: i32, protocol: i32, @ptr mut fds: [i32]) -> i32 = "socketpair"
+    fn close(fd: i32) -> i32 = "close"
+    fn create(mut bus: u64) -> i32 = "sd_bus_new"
+    fn attach(bus: u64, input: i32, output: i32) -> i32 = "sd_bus_set_fd"
+    fn start(bus: u64) -> i32 = "sd_bus_start"
+    fn signal(bus: u64, mut m: u64, path: std.ffi.CStr, iface: std.ffi.CStr, name: std.ffi.CStr) -> i32 = "sd_bus_message_new_signal"
+    fn seal(m: u64, cookie: u64, timeout: u64) -> i32 = "sd_bus_message_seal"
+    fn rewind(m: u64, complete: i32) -> i32 = "sd_bus_message_rewind"
+}
+@target(os: "linux")
+test "BlueZ finds Value after an unrelated property in a native signal" {
+    provide { BusFixture, Bluetooth } {
+        let fds = [0i32; 2]
+        let bus = 0u64
+        let m = 0u64
+        assert BusFixture.pair(1,1,0,mut fds) == 0
+        assert BusFixture.create(mut bus) >= 0 && BusFixture.attach(bus,fds[0],fds[0]) >= 0
+        assert BusFixture.start(bus) >= 0
+        assert BusFixture.signal(bus,mut m,c"/notify",c"org.freedesktop.DBus.Properties",c"PropertiesChanged") >= 0
+        assert Bluetooth.string(m,'s',c"org.bluez.GattCharacteristic1") >= 0
+        assert Bluetooth.begin(m,'a',c"{sv}") >= 0
+        assert Bluetooth.begin(m,'e',c"sv") >= 0 && Bluetooth.string(m,'s',c"Name") >= 0
+        assert Bluetooth.begin(m,'v',c"s") >= 0 && Bluetooth.string(m,'s',c"other") >= 0
+        for _ in 0..2 { assert Bluetooth.finish(m) >= 0 }
+        assert Bluetooth.begin(m,'e',c"sv") >= 0 && Bluetooth.string(m,'s',c"Value") >= 0
+        assert Bluetooth.begin(m,'v',c"ay") >= 0 && Bluetooth.bytes(m,'y',[42,17]) >= 0
+        for _ in 0..3 { assert Bluetooth.finish(m) >= 0 }
+        assert Bluetooth.begin(m,'a',c"s") >= 0 && Bluetooth.finish(m) >= 0
+        assert BusFixture.seal(m,1,0) >= 0 && BusFixture.rewind(m,1) >= 0
+        assert changed_value(m) is .Some(data) && data.len() == 2 && data[0] == 42 && data[1] == 17
+        drop_message(m)
+        let _ = Bluetooth.close(bus)
+        let _ = BusFixture.close(fds[1])
+    }
+}
+
 test "BlueZ discovery binds both characteristics to the paired device" {
     let mouse = "\"/mouse\":{\"org.bluez.Device1\":{\"Name\":{\"data\":\"Naga V3 Pro\"},\"Paired\":{\"data\":true},\"Address\":{\"data\":\"00:01:02:03:04:05\"},\"Connected\":{\"data\":true},\"ServicesResolved\":{\"data\":true}}}"
     let service = "\"/v\":{\"org.bluez.GattService1\":{\"Device\":{\"data\":\"/mouse\"},\"UUID\":{\"data\":\"52401523-f97c-7f90-0e7f-6c6f4e36db1c\"}}}"
@@ -68,6 +107,14 @@ test "theme accepts named and ANSI colors and rejects unreadable pairs" {
 }
 
 test "HID framing, endian conversion and malformed reports" {
+    provide { Hid } {
+        let first = c"interface3".as_ptr()
+        let other = c"another-interface3".as_ptr()
+        assert receiver_path(0,first) is .Ok(_)
+        assert receiver_path(first,other + 8) is .Ok(_)
+        assert receiver_path(first,other) is .Err(_)
+        assert receiver_path(first,0) is .Err(_)
+    }
     let p = packet(7,3,2,[3,132])
     assert p[2] == 31 && p[6] == 2 && p[9] == 3 && p[10] == 132 && p[89] == 129
     let r = p
@@ -168,13 +215,25 @@ test "all edits require readback; dropped writes are failures" {
     }
 }
 test "a failed sibling read retains the verified preset only" {
-    provide { Hid, Bluetooth, std.sys.Clock.Live } {
+    provide { Hid, Bluetooth, std.sys.Clock.Live, std.sys.SystemFs, std.sys.Env.Test, std.sys.SystemProcess } {
         let l = Link { mode: .Demo,address: 1 }
         l.demo.fail_led = 4
         let verified: Option<Light> = .None
         let light = Light { level: 17,effect: [4,2,45,0,0,0,0,0,0,0] }
         assert l.process(Job { base: demo_mouse(),edit: .Rgb(0,light) },mut verified) is .Err(_)
         assert verified is .Some(saved) && saved == light
+        let a = App { demo: true }
+        a.accept(Report { job: Job {}, result: .Ok(demo_mouse()) })
+        a.change(.Timer(12))
+        a.lights[0] = light
+        a.accept(Report { job: Job { edit: .Rgb(0,light) }, verified, result: .Err("Sibling failed") })
+        assert !a.online && a.mouse.lights[0] == light && a.lights[0] == light
+        l.demo.fail_led = 0
+        a.change(.Retry)
+        let .Some(job) = a.queued else { assert false; return }
+        a.accept(execute(job,true,mut l))
+        assert a.online && !a.conflict && a.minutes == 12 && a.mouse.minutes == 5
+        assert l.demo.writes == 2
     }
 }
 test "mapping undo restores distinct stored and live values; drafts survive selection" {

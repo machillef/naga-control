@@ -109,15 +109,25 @@ fn Ble.receive(b: Ble, end: u64) -> Result<Vec<u8>, str> needs { Bluetooth, std.
         if m == 0 { continue }
         defer drop_message(m)
         let p = Bluetooth.path(m)
-        let s = 0u64
+        if p == 0 || Bluetooth.equal(p, b.notify.view_of()) != 0 { continue }
+        if changed_value(m) is .Some(bytes) { return .Ok(move bytes) }
+    }
+}
+fn changed_value(m: u64) -> Option<Vec<u8>> needs { Bluetooth } {
+    let s = 0u64
+    if Bluetooth.read(m, 's', mut s) <= 0 || Bluetooth.compare(s, c"org.bluez.GattCharacteristic1") != 0 ||
+       Bluetooth.enter(m, 'a', c"{sv}") <= 0 { return .None }
+    while Bluetooth.enter(m, 'e', c"sv") > 0 {
+        if Bluetooth.read(m, 's', mut s) <= 0 { return .None }
+        if Bluetooth.compare(s, c"Value") != 0 {
+            if Bluetooth.skip(m, c"v") <= 0 || Bluetooth.leave(m) < 0 { return .None }
+            continue
+        }
         let len = 0u64
-        if p == 0 || Bluetooth.equal(p, b.notify.view_of()) != 0 ||
-            Bluetooth.read(m, 's', mut s) <= 0 || Bluetooth.compare(s, c"org.bluez.GattCharacteristic1") != 0 ||
-            Bluetooth.enter(m, 'a', c"{sv}") <= 0 || Bluetooth.enter(m, 'e', c"sv") <= 0 ||
-            Bluetooth.read(m, 's', mut s) <= 0 || Bluetooth.compare(s, c"Value") != 0 ||
-            Bluetooth.enter(m, 'v', c"ay") <= 0 || Bluetooth.array(m, 'y', mut s, mut len) <= 0 || len == 0 || len > 512 { continue }
+        if Bluetooth.enter(m, 'v', c"ay") <= 0 || Bluetooth.array(m, 'y', mut s, mut len) <= 0 || len == 0 || len > 512 { return .None }
         let out = Vec.filled(len, 0u8)
         let _ = Bluetooth.copy(mut out.view_of_mut(), s, len)
-        return .Ok(move out)
+        return .Some(move out)
     }
+    .None
 }

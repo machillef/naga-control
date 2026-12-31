@@ -258,6 +258,11 @@ fn App.accept(mut a: App, move r: Report) needs { std.sys.Fs, std.sys.Env } {
     a.undoing = false
     match r.result {
         .Err(why) => {
+            // A later sibling read can fail after the selected zone was verified.
+            if edit is .Rgb(i,_) && r.verified is .Some(l) {
+                a.mouse.lights[i] = l
+                a.lights[i] = l
+            }
             a.online = false
             a.status = if r.verified is .Some(_) || edit is .Refresh | .Select(_) { why.clone() } else { "$why Check the mouse before retrying." }
             return

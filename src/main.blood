@@ -48,7 +48,10 @@ fn worker(jobs: std.sync.Receiver<Job>, move results: std.sync.Sink<Report>, dem
 }
 fn photos(mut a: App, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let exe = std.os.argv0_bytes() ?? return
-    let dir = std.path.parent(exe.to_str() ?? "") ?? "."
+    let path = exe.to_str() ?? ""
+    // A launcher symlink or PATH invocation may put argv[0] outside the installation.
+    if std.os.target() == .Linux { path = std.sys.Fs.read_link("/proc/self/exe") ?? path }
+    let dir = std.path.parent(path) ?? "."
     for i in 0..2 {
         let file = if i == 0 { "mouse-top.png" } else { "mouse-plates.png" }
         let raw = std.sys.Fs.read("$dir/assets/$file") ?? (std.sys.Fs.read("assets/$file") ?? continue)

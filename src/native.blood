@@ -42,7 +42,8 @@ shareable extern service Bluetooth {
     @target(os: "linux")
     fn open(mut h: u64) -> i32 = "sd_bus_open_system"
     @target(os: "linux")
-    fn close(h: u64) -> u64 = "sd_bus_flush_close_unref"
+    // Requests are synchronous. Do not wait for pending traffic on a failed bus.
+    fn close(h: u64) -> u64 = "sd_bus_close_unref"
     @target(os: "linux")
     fn release(m: u64) -> u64 = "sd_bus_message_unref"
     @target(os: "linux")
@@ -65,6 +66,10 @@ shareable extern service Bluetooth {
     fn wait(h: u64, timeout: u64) -> i32 = "sd_bus_wait"
     @target(os: "linux")
     fn enter(m: u64, kind: u8, contents: std.ffi.CStr) -> i32 = "sd_bus_message_enter_container"
+    @target(os: "linux")
+    fn skip(m: u64, types: std.ffi.CStr) -> i32 = "sd_bus_message_skip"
+    @target(os: "linux")
+    fn leave(m: u64) -> i32 = "sd_bus_message_exit_container"
     @target(os: "linux")
     fn read(m: u64, kind: u8, mut value: u64) -> i32 = "sd_bus_message_read_basic"
     @target(os: "linux")

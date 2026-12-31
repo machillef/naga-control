@@ -17,7 +17,7 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
     ]
     ffi: .Some { value: Ffi {
-        symbols: ["hid_*", "memcpy", "sd_bus_*", "strcmp", "CM_Get_Device_Interface_ListW",
+        symbols: ["hid_*", "memcpy", "sd_bus_*", "socketpair", "close", "strcmp", "CM_Get_Device_Interface_ListW",
             "CreateFileW", "CloseHandle", "CreatePipe", "PeekNamedPipe", "ReadFile", "WriteFile",
             "BluetoothGATT*", "naga_notify"]
         linux: Link { libs: ["hidapi-hidraw", "systemd"] }

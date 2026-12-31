@@ -11,12 +11,19 @@ shareable extern service Hid {
     fn enumerate(v: u16, p: u16) -> u64 = "hid_enumerate"
     fn info(mut dst: Info, src: u64, len: u64) -> u64 = "memcpy"
     fn free(list: u64) = "hid_free_enumeration"
+    fn compare(x: u64, y: u64) -> i32 = "strcmp"
     fn open(path: u64) -> u64 = "hid_open_path"
     fn close(device: u64) = "hid_close"
     fn send(device: u64, bytes: [u8]) -> i32 = "hid_send_feature_report"
     fn get(device: u64, mut bytes: [u8]) -> i32 = "hid_get_feature_report"
 }
 
+fn receiver_path(path: u64, candidate: u64) -> Result<u64, str> needs { Hid } {
+    if candidate == 0 { return .Err("Missing receiver path") }
+    // HIDAPI can enumerate several usages for the same device path.
+    if path != 0 && Hid.compare(path, candidate) != 0 { return .Err("Connect only one receiver") }
+    .Ok(candidate)
+}
 fn receiver() -> Result<u64, str> needs { Hid } {
     let head = Hid.enumerate(0x1532, 0x00e8)
     if head == 0 { return .Err("Receiver not found") }
@@ -27,8 +34,7 @@ fn receiver() -> Result<u64, str> needs { Hid } {
         let info = Info {}
         let _ = Hid.info(mut info, it, 64)
         if info.vendor == 0x1532 && info.product == 0x00e8 && info.iface == 3 {
-            if path != 0 { return .Err("Connect only one receiver") }
-            path = info.path
+            path = receiver_path(path, info.path)?
         }
         it = info.next
     }
