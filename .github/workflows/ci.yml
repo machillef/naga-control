@@ -15,7 +15,9 @@ concurrency:
 
 jobs:
   windows:
-    name: Windows Blood checks
+    # Protect main requires this exact legacy check name, including on the migration PR.
+    # The job builds, tests and packages the Blood application.
+    name: Windows Rust checks
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
