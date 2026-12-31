@@ -24,7 +24,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Prepare Blood 0.0.28 and HIDAPI 0.16.0
+      - name: Prepare Blood 0.0.29 and HIDAPI 0.16.0
         id: setup
         shell: pwsh
         run: |
@@ -33,7 +33,7 @@ jobs:
             if ((Get-FileHash $path).Hash -ne $sha) { throw "Checksum mismatch: $path" }
           }
           $tmp = $env:RUNNER_TEMP
-          Fetch https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip "$tmp\blood.zip" 096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b
+          Fetch https://github.com/anomalyco/blood/releases/download/v0.0.29/blood-0.0.29-windows-x86_64.zip "$tmp\blood.zip" d171ec135ccffc0ef69a218c25bcb349578775ad614adc26799cbc832d1388bb
           Fetch https://github.com/libusb/hidapi/releases/download/hidapi-0.16.0/hidapi-win.zip "$tmp\hid.zip" ba51f9953914bb5071e8ca7b264271564f186d12f6e6c530f08c61f62e7fab3e
           Expand-Archive "$tmp\blood.zip" "$tmp\compiler"
           Expand-Archive "$tmp\hid.zip" "$tmp\hid"
@@ -129,14 +129,14 @@ jobs:
     timeout-minutes: 25
     steps:
       - *checkout
-      - name: Prepare Blood 0.0.28 and native desktop dependencies
+      - name: Prepare Blood 0.0.29 and native desktop dependencies
         id: setup
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-19 lld-19 libhidapi-dev libsystemd-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libfontconfig-dev libharfbuzz-dev libdbus-1-dev mesa-vulkan-drivers
           cd "$RUNNER_TEMP"
-          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o blood.tar.gz
-          echo '6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  blood.tar.gz' | sha256sum -c -
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.29/blood-0.0.29-linux-x86_64.tar.gz -o blood.tar.gz
+          echo '9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083  blood.tar.gz' | sha256sum -c -
           mkdir compiler
           tar -xzf blood.tar.gz -C compiler
           echo "$RUNNER_TEMP/compiler" >> "$GITHUB_PATH"

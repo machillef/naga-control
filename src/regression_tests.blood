@@ -450,3 +450,16 @@ test "both palettes, compact and desktop tabs settle without layout or contrast 
         }
     }
 }
+test "document zoom reaches 200 percent, clamps and resets" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let a = App { demo: true }
+        for _ in 0..11 { a.change(.Zoom(100)) }
+        assert a.zoom == 2000
+        a.change(.Zoom(-100))
+        assert a.zoom == 1900
+        a.change(.Zoom(0))
+        assert a.zoom == 1000
+        for _ in 0..3 { a.change(.Zoom(-100)) }
+        assert a.zoom == 800
+    }
+}
