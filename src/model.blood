@@ -1,0 +1,130 @@
+namespace naga
+
+const ZONES: [u8; 3] = [1, 4, 5]
+
+@derive(Copy, Eq)
+struct Table { raw: [u8; 38] = [0; 38] }
+
+fn Table.count(t: Table) -> u64 { t.raw[1].to_u64() }
+fn Table.active(t: Table) -> u64 {
+    for i in 0..t.count() { if t.raw[2 + i * 7] == t.raw[0] { return i } }
+    t.count()
+}
+fn Table.axis(t: Table, i: u64, axis: u64) -> u64 {
+    let p = 3 + 7 * i + 2 * axis
+    t.raw[p].to_u64() + 256 * t.raw[p + 1].to_u64()
+}
+fn Table.set(mut t: Table, i: u64, axis: u64, value: u64) -> bool {
+    if i >= t.count() || axis > 1 || value < 100 || value > 50000 { return false }
+    let p = 3 + 7 * i + 2 * axis
+    t.raw[p] = (value % 256).to_u8()
+    t.raw[p + 1] = (value / 256).to_u8()
+    true
+}
+fn Table.activate(mut t: Table, i: u64) {
+    if i < t.count() { t.raw[0] = t.raw[2 + 7 * i] }
+}
+
+// BLE can omit the final marker. Preserve stage IDs and all opaque bytes.
+fn parse_table(data: [u8]) -> Result<Table, str> {
+    if data.len < 2 || data.len > 37 || data[1] < 1 || data[1] > 5 || data.len < 1 + 7 * data[1].to_u64() {
+        return .Err("Invalid DPI table")
+    }
+    let t = Table {}
+    for i in 0..data.len { t.raw[i] = data[i] }
+    if t.active() == t.count() { return .Err("Unknown DPI stage") }
+    for i in 0..t.count() {
+        for j in 0..i {
+            if t.raw[2 + 7 * i] == t.raw[2 + 7 * j] { return .Err("Duplicate stage") }
+        }
+        for a in 0..2 {
+            let x = t.axis(i, a)
+            if x == 0 || x > 50000 { return .Err("Invalid sensitivity") }
+        }
+    }
+    .Ok(t)
+}
+
+@derive(Copy, Eq)
+struct Light { effect: [u8; 10] = [0; 10], level: u8 = 0 }
+fn Light.preset(l: Light) -> [u8; 8] {
+    let e = l.effect
+    [1, e[0], l.level, e[4], e[5], e[6], e[1], e[2]]
+}
+fn decode(data: [u8]) -> Option<Light> {
+    let legacy = data.len == 5
+    if !legacy && (data.len != 8 || data[0] != 1) { return .None }
+    let i = if legacy { 0u64 } else { 1u64 }
+    let l = Light { level: data[i + 1] }
+    l.effect[0] = data[i]
+    match data[i] {
+        0 | 3 => {}
+        1 => {
+            l.effect[3] = 1
+            for j in 0..3 { l.effect[4 + j] = data[i + 2 + j] }
+        }
+        4 => {
+            l.effect[1] = if legacy { 1 } else { data[6] }
+            if l.effect[1] != 1 && l.effect[1] != 2 { return .None }
+            l.effect[2] = if legacy { 40 } else { data[7] }
+        }
+        _ => return .None
+    }
+    .Some(l)
+}
+fn Light.same(l: Light, other: Light) -> bool {
+    if l.level != other.level || l.effect[0] != other.effect[0] { return false }
+    match l.effect[0] {
+        0 | 3 => true
+        1 => l.effect[4..7] == other.effect[4..7]
+        4 => l.effect[1] == other.effect[1] && l.effect[2] == other.effect[2]
+        _ => l.effect == other.effect
+    }
+}
+
+@derive(Copy, Eq)
+struct Binding { live: [u8; 7] = [0; 7], stored: [u8; 7] = [0; 7] }
+fn both(b: [u8; 7]) -> Binding { Binding { live: b, stored: b } }
+fn known(b: [u8; 7]) -> bool {
+    for k in ACTIONS { if k == b { return true } }
+    keyboard(b)
+}
+const ACTIONS: [[u8; 7]; 5] = [
+    [1,1,4,0,0,0,0], [1,1,5,0,0,0,0], [6,1,1,0,0,0,0], [6,1,2,0,0,0,0], [1,1,3,0,0,0,0]
+]
+fn slot_ok(s: u8) -> bool {
+    (s >= 3 && s <= 5) || s == 11 || s == 12 || (s >= 64 && s <= 75) || (s >= 80 && s <= 85)
+}
+@derive(Copy, Eq)
+enum Mode { Radio, Bluetooth, Demo }
+@derive(Copy, Eq)
+struct Mouse {
+    mode: Mode = .Radio
+    address: u64 = 0
+    limited: bool = false
+    battery: u64 = 0
+    table: Table = Table {}
+    minutes: u64 = 0
+    lights: [Light; 3] = [Light {}; 3]
+    top: [Binding; 2] = [Binding {}; 2]
+    slot: u8 = 11
+    binding: Binding = Binding {}
+}
+@derive(Copy, Eq)
+enum Edit { Refresh, Select(u8), Dpi(Table), Sleep(u64), Rgb(u64, Light), Button(Binding), Pair(bool) }
+@derive(Copy)
+struct Job { base: Mouse = Mouse {}, edit: Edit = .Refresh }
+
+fn demo_mouse() -> Mouse {
+    let m = Mouse { mode: .Demo, address: 1, battery: 84, minutes: 5,
+        top: [both(ACTIONS[2]), both(ACTIONS[3])], binding: both(ACTIONS[2]) }
+    let values = [400u64, 800, 1600, 3200, 6400]
+    m.table.raw[1] = 5
+    for i in 0..5 {
+        m.table.raw[2 + i * 7] = (i + 1).to_u8()
+        for a in 0..2 { let _ = m.table.set(i, a, values[i]) }
+    }
+    m.table.activate(2)
+    m.lights = [Light { level: 204, effect: [1,0,0,1,60,222,177,0,0,0] }; 3]
+    m
+}

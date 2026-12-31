@@ -1,0 +1,191 @@
+namespace naga
+
+layer Wire = { Hid, Bluetooth, std.sys.Clock }
+
+struct Step { label: str, ms: u64 }
+struct Report {
+    job: Job
+    result: Result<Mouse, str> = .Err("Disconnected")
+    verified: Option<Light> = .None
+    steps: Vec<Step> = []
+    ms: u64 = 0
+}
+struct Link {
+    mode: Mode = .Radio
+    handle: u64 = 0
+    address: u64 = 0
+    limited: bool = false
+    ble: Ble = Ble {}
+    steps: Vec<Step> = []
+    demo: Simulator = Simulator {}
+}
+
+fn Link.send(mut l: Link, key: [u8; 4], data: [u8]) -> Result<Vec<u8>, str> needs { Hid, Bluetooth, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    let answer = match l.mode {
+        .Radio => usb(l.handle, key, data)
+        .Bluetooth => l.ble.exchange(key, data)
+        .Demo => l.demo.send(key, data)
+    }
+    let what = match key[0] {
+        5 => if key[1] == 129 { "Battery" } else { "Sleep timer" }
+        11 => "DPI stages"
+        8 => if key[2] == 1 { "Stored button ${key[3]}" } else { "Live button ${key[3]}" }
+        _ => if key[2] == 1 { "Brightness ${key[3]}" } else { "Effect ${key[3]}" }
+    }
+    let op = if data.len == 0 { "Read" } else { "Set" }
+    l.steps.push(Step { label: "$op   $what", ms: (std.sys.Clock.now() - start) / 1_000_000 })
+    move answer
+}
+fn Link.table(mut l: Link) -> Result<Table, str> needs { Wire } {
+    let b = l.send([11,132,1,0], [])?
+    parse_table(b.view_of())
+}
+fn Link.sleep_time(mut l: Link) -> Result<u64, str> needs { Wire } {
+    let b = l.send([5,132,0,0], [])?
+    if b.len() != 2 { return .Err("Bad sleep report") }
+    let s = b[0].to_u64() + b[1].to_u64() * 256
+    if s < 60 || s > 900 || s % 60 != 0 { return .Err("Unsupported timer") }
+    .Ok(s / 60)
+}
+fn Link.light(mut l: Link, index: u64) -> Result<Light, str> needs { Wire } {
+    let b = l.send([16,131,0,ZONES[index]], [])?
+    let level = l.send([16,133,1,ZONES[index]], [])?
+    if b.len() != 10 || level.len() != 1 { return .Err("Bad lighting report") }
+    let result = Light { level: level[0] }
+    for i in 0..10 { result.effect[i] = b[i] }
+    .Ok(result)
+}
+fn Link.binding(mut l: Link, slot: u8) -> Result<Binding, str> needs { Wire } {
+    let layers = [[0u8; 7]; 2]
+    for a in 0..2 {
+        let b = l.send([8,132,a.to_u8(),slot], [])?
+        if b.len() != 16 || b[0] != slot || b[1] != 0 { return .Err("Bad mapping report") }
+        for i in 0..7 { layers[a][i] = b[2 + 2 * i] }
+    }
+    .Ok(Binding { live: layers[0], stored: layers[1] })
+}
+fn Link.remap(mut l: Link, slot: u8, old: Binding, next: Binding) -> Result<(), str> needs { Wire } {
+    let current = old
+    // A stored write can change the live action too. Read both before deciding on a second write.
+    for a in [1u8, 0] {
+        let value = if a == 1 { next.stored } else { next.live }
+        if (a == 1 && current.stored == value) || (a == 0 && current.live == value) { continue }
+        let b = [0u8; 10]
+        b[0] = a
+        b[1] = slot
+        for i in 0..7 { b[3 + i] = value[i] }
+        let _ = l.send([8,4,a,slot], b)?
+        current = l.binding(slot)?
+        if current.stored != next.stored { return .Err("Stored mapping verification failed") }
+    }
+    if current != next { return .Err("Live mapping verification failed") }
+    .Ok(())
+}
+
+fn Link.process(mut l: Link, job: Job, mut verified: Option<Light>) -> Result<Mouse, str> needs { Wire } {
+    let m = job.base
+    if !slot_ok(m.slot) { return .Err("Invalid button") }
+    if !(job.edit is .Refresh) && (l.address == 0 || l.address != m.address || l.mode != m.mode) {
+        return .Err("Mouse changed. Refresh first.")
+    }
+    if l.limited && !(job.edit is .Refresh | .Dpi(_) | .Sleep(_)) { return .Err("Use the receiver for this setting") }
+    match job.edit {
+        .Refresh => {
+            m = Mouse { mode: l.mode, address: l.address, limited: l.limited, slot: m.slot }
+            let battery = l.send([5,129,0,1], [])?
+            if battery.len() != 1 { return .Err("Invalid battery report") }
+            m.battery = (battery[0].to_u64() * 100 + 127) / 255
+            if l.table() is .Ok(t) { m.table = t }
+            if l.sleep_time() is .Ok(minutes) { m.minutes = minutes }
+            if !l.limited {
+                for i in 0..3 { m.lights[i] = l.light(i)? }
+                for i in 0..2 { m.top[i] = l.binding(11 + i.to_u8())? }
+                m.binding = match m.slot { 11 => m.top[0], 12 => m.top[1], _ => l.binding(m.slot)? }
+            }
+        }
+        .Dpi(t) => {
+            let before = l.table()?
+            if before != m.table { return .Err("DPI changed. Refresh first.") }
+            if t.count() != before.count() || t.active() >= t.count() { return .Err("Invalid stages") }
+            let safe = before
+            safe.activate(t.active())
+            for i in 0..t.count() {
+                for a in 0..2 { let _ = safe.set(i, a, t.axis(i, a)) }
+            }
+            if safe != t { return .Err("Invalid DPI edit") }
+            if t != before { let _ = l.send([11,4,1,0], t.raw)? }
+            let read = l.table()?
+            if read.count() != t.count() || read.active() != t.active() { return .Err("Stage verification failed") }
+            for i in 0..t.count() {
+                for a in 0..2 { if read.axis(i, a) != t.axis(i, a) { return .Err("DPI verification failed") } }
+            }
+            m.table = read
+        }
+        .Sleep(minutes) => {
+            if minutes < 1 || minutes > 15 { return .Err("Invalid timer") }
+            if l.sleep_time()? != m.minutes { return .Err("Timer changed. Refresh first.") }
+            if minutes != m.minutes {
+                let s = minutes * 60
+                let _ = l.send([5,4,0,0], [(s % 256).to_u8(), (s / 256).to_u8()])?
+                if l.sleep_time()? != minutes { return .Err("Timer verification failed") }
+                m.minutes = minutes
+            }
+        }
+        .Select(slot) => {
+            if !slot_ok(slot) { return .Err("Invalid button") }
+            m.binding = l.binding(slot)?
+            m.slot = slot
+        }
+        .Button(b) => {
+            if l.binding(m.slot)? != m.binding { return .Err("Button changed. Refresh first.") }
+            l.remap(m.slot, m.binding, b)?
+            m.binding = b
+        }
+        .Pair(nav) => {
+            for i in 0..2 {
+                if l.binding(11 + i.to_u8())? != m.top[i] { return .Err("Top buttons changed. Refresh first.") }
+            }
+            for i in 0..2 {
+                let b = both(ACTIONS[if nav { 1 - i } else { 2 + i }])
+                if l.remap(11 + i.to_u8(), m.top[i], b) is .Err(_) { return .Err("Preset incomplete. Refresh and check both buttons.") }
+                m.top[i] = b
+                if m.slot == 11 + i.to_u8() { m.binding = b }
+            }
+        }
+        .Rgb(i, next) => {
+            if i >= 3 { return .Err("Invalid zone") }
+            let old = m.lights[i]
+            let live = l.light(i)?
+            if !live.same(old) { return .Err("Lighting changed. Refresh first.") }
+            let changed = !old.same(Light { level: old.level, ..next })
+            if changed { let _ = l.send([16,3,0,ZONES[i]], next.effect)? }
+            if old.level != next.level { let _ = l.send([16,5,1,ZONES[i]], [next.level])? }
+            m.lights[i] = l.light(i)?
+            if !m.lights[i].same(next) { return .Err("Lighting verification failed") }
+            verified = .Some(m.lights[i])
+            if changed && (next.effect[0] == 0 || next.effect[0] == 3 || next.effect[0] == 4) {
+                for j in 0..3 {
+                    if i == j { continue }
+                    match l.light(j) {
+                        .Ok(light) => m.lights[j] = light
+                        .Err(_) => return .Err("Lighting verified. Another zone could not be read.")
+                    }
+                }
+            }
+        }
+    }
+    if m.slot == 11 || m.slot == 12 { m.top[m.slot.to_u64() - 11] = m.binding }
+    .Ok(m)
+}
+
+fn radio(job: Job, mut r: Report) -> Result<Mouse, str> needs { Wire } {
+    let h = receiver()?
+    defer Hid.close(h)
+    let serial = report(h, 0, 130, 22, [])?
+    let address = receiver_id(serial.view_of())?
+    let l = Link { handle: h, address }
+    let out = l.process(job, mut r.verified)
+    r.steps = move l.steps
+    move out
+}

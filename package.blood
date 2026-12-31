@@ -1,0 +1,29 @@
+Package {
+    name: "naga"
+    version: "0.2.0"
+    entry: "naga.main"
+    windows: Windows {
+        icon: "assets/naga-control.ico"
+        product: "Naga Control"
+        description: "Razer Naga V3 Pro settings"
+        copyright: "Copyright (c) 2026 machillef"
+    }
+    test_caps: [.Fs, .Env, .Process, .Stdio]
+    deps: [
+        Dep { name: "image", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["hid_*", "memcpy", "sd_bus_*", "strcmp", "CM_Get_Device_Interface_ListW",
+            "CreateFileW", "CloseHandle", "CreatePipe", "PeekNamedPipe", "ReadFile", "WriteFile",
+            "BluetoothGATT*", "naga_notify"]
+        linux: Link { libs: ["hidapi-hidraw", "systemd"] }
+        windows: Link {
+            libs: ["hidapi", "cfgmgr32", "bluetoothapis", "kernel32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    } }
+}

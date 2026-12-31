@@ -1,0 +1,123 @@
+namespace naga
+
+fn nul(s: str) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for i in 0..s.len() { b.push(s.byte(i)) }
+    b.push(0)
+    move b
+}
+fn prop(obj: std.json.Value, key: str) -> std.json.Value {
+    let v = obj.get(key) ?? return .Null
+    v.get("data") ?? .Null
+}
+struct Paths { address: u64, tx: str, rx: str }
+fn discover(text: str) -> Result<Paths, str> {
+    let root = std.json.Value.parse(text) ?? return .Err("Invalid BlueZ data")
+    let data = root.get("data") ?? return .Err("No BlueZ data")
+    let objects = data.at(0) ?? return .Err("No Bluetooth devices")
+    let .Object { keys, values } = objects else { return .Err("No Bluetooth objects") }
+    let device = ""
+    let addr = 0u64
+    let ready = false
+    for i in 0..keys.len() {
+        let d = values[i].get("org.bluez.Device1") ?? continue
+        let name = prop(d, "Name").as_str() ?? ""
+        if (name != "Naga V3 Pro" && name != "Razer Naga V3 Pro") || !(prop(d, "Paired").as_bool() ?? false) { continue }
+        if device != "" { return .Err("Multiple paired Naga mice") }
+        device = keys[i].clone()
+        ready = (prop(d, "Connected").as_bool() ?? false) && (prop(d, "ServicesResolved").as_bool() ?? false)
+        let mac = (prop(d, "Address").as_str() ?? "").replace(":", "")
+        if mac.len() != 12 { return .Err("Invalid Bluetooth address") }
+        addr = hex_value(mac) ?? 0
+    }
+    if device == "" || addr == 0 { return .Err("Pair the Naga V3 Pro first") }
+    if !ready { return .Err("Wake and connect the mouse") }
+    let parent = device
+    let tx = ""
+    let rx = ""
+    for j in 0..3 {
+        let iface = if j == 0 { "GattService1" } else { "GattCharacteristic1" }
+        let field = if j == 0 { "Device" } else { "Service" }
+        let found = ""
+        for i in 0..keys.len() {
+            let d = values[i].get("org.bluez.$iface") ?? continue
+            if (prop(d, field).as_str() ?? "") != parent { continue }
+            if (prop(d, "UUID").as_str() ?? "") == "5240152${3 + j}-f97c-7f90-0e7f-6c6f4e36db1c" {
+                if found != "" { return .Err("Ambiguous Bluetooth service") }
+                found = keys[i].clone()
+            }
+        }
+        if found == "" { return .Err("Naga Bluetooth service missing") }
+        if j == 0 { parent = move found } else if j == 1 { tx = move found } else { rx = move found }
+    }
+    .Ok(Paths { address: addr, tx: move tx, rx: move rx })
+}
+fn Ble.connect(mut b: Ble) -> Result<u64, str> needs { Bluetooth, std.sys.Process, std.sys.Clock } {
+    if std.os.target() == .Windows { return b.windows() }
+    let cmd = std.sys.command("busctl")
+    cmd.args = ["--system","--json=short","call","org.bluez","/","org.freedesktop.DBus.ObjectManager","GetManagedObjects"]
+    cmd.timeout_ns = 3_000_000_000
+    let o = std.sys.Process.run(cmd) ?? return .Err("Cannot run busctl")
+    let paths = discover(o.stdout)?
+    let rule = nul("type='signal',sender='org.bluez',path='${paths.rx}',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'")
+    if Bluetooth.open(mut b.h) < 0 || Bluetooth.listen(b.h, 0, rule.view_of(), 0, 0) < 0 { return .Err("Cannot subscribe to BlueZ") }
+    b.tx = nul(paths.tx)
+    b.notify = nul(paths.rx)
+    let m = 0u64
+    if Bluetooth.method(b.h, mut m, c"org.bluez", b.notify.view_of(), c"org.bluez.GattCharacteristic1", c"StartNotify") < 0 { return .Err("Cannot build subscription") }
+    defer drop_message(m)
+    if Bluetooth.call(b.h, m, remaining(b.until)?, 0, 0) < 0 { return .Err("Bluetooth notifications unavailable") }
+    .Ok(paths.address)
+}
+fn drop_message(m: u64) needs { Bluetooth } { let _ = Bluetooth.release(m) }
+fn Ble.close(b: Ble) needs { Bluetooth } {
+    if std.os.target() == .Windows {
+        if b.event != 0 { let _ = Bluetooth.unregister(b.event, 0) }
+        for h in [b.h, b.pipe, b.rx] { if h != 0 && h != std.u64.MAX { let _ = Bluetooth.release_handle(h) } }
+    } else if b.h != 0 { let _ = Bluetooth.close(b.h) }
+}
+fn Ble.write(b: Ble, data: [u8]) -> Result<(), str> needs { Bluetooth, std.sys.Clock } {
+    if std.os.target() == .Windows {
+        let _ = remaining(b.until)?
+        let value = [0u8; 24]
+        value[0] = data.len.to_u8()
+        for i in 0..data.len { value[4 + i] = data[i] }
+        if Bluetooth.send(b.h, b.tx.view_of(), value, 0, 0) < 0 { return .Err("GATT request failed") }
+        return .Ok(())
+    }
+    let m = 0u64
+    if Bluetooth.method(b.h, mut m, c"org.bluez", b.tx.view_of(), c"org.bluez.GattCharacteristic1", c"WriteValue") < 0 { return .Err("Cannot create request") }
+    defer drop_message(m)
+    if Bluetooth.bytes(m, 'y', data) < 0 || Bluetooth.begin(m, 'a', c"{sv}") < 0 ||
+        Bluetooth.begin(m, 'e', c"sv") < 0 || Bluetooth.string(m, 's', c"type") < 0 ||
+        Bluetooth.begin(m, 'v', c"s") < 0 || Bluetooth.string(m, 's', c"request") < 0 { return .Err("Cannot encode request") }
+    for _ in 0..3 { if Bluetooth.finish(m) < 0 { return .Err("Bad BlueZ request") } }
+    if Bluetooth.call(b.h, m, remaining(b.until)?, 0, 0) < 0 { return .Err("Bluetooth request failed") }
+    .Ok(())
+}
+fn Ble.receive(b: Ble, end: u64) -> Result<Vec<u8>, str> needs { Bluetooth, std.sys.Clock } {
+    if std.os.target() == .Windows { return b.windows_read(end) }
+    loop {
+        let left = remaining(end)?
+        let m = 0u64
+        let n = Bluetooth.process(b.h, mut m)
+        if n < 0 { return .Err("Bluetooth disconnected") }
+        if n == 0 {
+            if Bluetooth.wait(b.h,left) < 0 { return .Err("Bluetooth disconnected") }
+            continue
+        }
+        if m == 0 { continue }
+        defer drop_message(m)
+        let p = Bluetooth.path(m)
+        let s = 0u64
+        let len = 0u64
+        if p == 0 || Bluetooth.equal(p, b.notify.view_of()) != 0 ||
+            Bluetooth.read(m, 's', mut s) <= 0 || Bluetooth.compare(s, c"org.bluez.GattCharacteristic1") != 0 ||
+            Bluetooth.enter(m, 'a', c"{sv}") <= 0 || Bluetooth.enter(m, 'e', c"sv") <= 0 ||
+            Bluetooth.read(m, 's', mut s) <= 0 || Bluetooth.compare(s, c"Value") != 0 ||
+            Bluetooth.enter(m, 'v', c"ay") <= 0 || Bluetooth.array(m, 'y', mut s, mut len) <= 0 || len == 0 || len > 512 { continue }
+        let out = Vec.filled(len, 0u8)
+        let _ = Bluetooth.copy(mut out.view_of_mut(), s, len)
+        return .Ok(move out)
+    }
+}

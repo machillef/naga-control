@@ -1,0 +1,532 @@
+namespace naga
+
+fn face(mut v: ui.View<Msg>, size: f32, font: u8, rgb: u32) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size,font), color: .Some(ink(rgb)) })
+}
+fn note(mut v: ui.View<Msg>, k: str, s: str, rgb: u32) {
+    v.text_box(k,s,.Fill,.Hug,face(mut v,T_SMALL,FACE_TEXT,rgb))
+}
+fn panel(mut v: ui.View<Msg>, p: Palette, pad: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ink(p.panel)), radius: RADIUS, pad: ui.Insets.all(pad), border_w: 1.0, border: .Some(ink(p.line)) })
+}
+fn button(mut v: ui.View<Msg>, p: Palette, key: str, text: str, w: ui.Sizing, active: bool, enabled: bool, move msg: Msg) {
+    let bg = if enabled && active { p.accent } else { p.raised }
+    let fg = if !enabled { p.muted } else if active { p.accent_ink } else { p.text }
+    let style = v.style(ui.Style { font: ui.Font.aligned(T_SMALL,FACE_STRONG,.Center), color: .Some(ink(fg)),
+        bg: .Some(ink(bg)), radius: RADIUS_SMALL, pad: ui.Insets.xy(SP2,BUTTON_PAD),
+        hover_bg: .Some(if active { ui.Color.mix_srgb(ink(bg),ink(p.text),0.14) } else { ink(p.hover) }),
+        pressed_bg: .Some(ui.Color.mix_srgb(ink(bg),ink(fg),0.18)) })
+    if enabled { v.button_box(key,text,w,.Fixed(HIT),style,move msg) }
+    else {
+        v.col(key,ui.Box { w, h: .Fixed(HIT), style, align: .Center }) { mut v =>
+            v.text("disabled",text,face(mut v,T_SMALL,FACE_STRONG,p.muted))
+        }
+    }
+}
+fn choice(mut v: ui.View<Msg>, a: App, k: str, label: str, active: bool, move msg: Msg) {
+    button(mut v,a.p,k,label,.Fill,active,!a.busy,move msg)
+}
+fn footer(mut v: ui.View<Msg>, a: App) {
+    let p = a.p
+    let z = a.zone
+    let b = a.binding.live
+    let (text,dirty,allowed,msg) = match a.tab {
+        0 => ("Apply DPI",a.table != a.mouse.table || !a.valid(),a.valid(),Msg.ApplyDpi)
+        1 => ("Apply lighting",!a.lights[z].same(a.mouse.lights[z]),true,Msg.ApplyLight)
+        2 => ("Apply mapping",a.binding != a.mouse.binding,known(b),Msg.ApplyMapping)
+        _ => ("Apply timer",a.mouse.minutes != a.minutes,true,Msg.ApplyTimer)
+    }
+    v.row("footer",ui.Box { align: .Center, gap: SP2 }) { mut v =>
+        if dirty { button(mut v,p,"reset","Revert",.Hug,false,!a.busy,.Revert) }
+        if !dirty && v.width() < DESKTOP && (a.tab == 0 || a.tab == 4 || (a.tab == 2 && (v.height() < 640.0 || a.keys))) {
+            let hint = if a.tab == 2 { "Scroll for presets" } else { "Scroll for gauge" }
+            v.text("scroll_hint",hint,face(mut v,T_SMALL,FACE_TEXT,p.muted))
+        }
+        v.space()
+        button(mut v,p,"apply",text,.Fixed(156.0),true,dirty && allowed && !a.busy,move msg)
+    }
+}
+fn heading(mut v: ui.View<Msg>, p: Palette, title: str) {
+    v.text("title",title,face(mut v,T_TITLE,FACE_STRONG,p.text))
+}
+fn dot(mut v: ui.View<Msg>, rgb: u32) {
+    v.rect("dot",ui.Box { w: .Fixed(SP2), h: .Fixed(SP2), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(rgb)) }) })
+}
+fn header(mut v: ui.View<Msg>, a: App, small: bool) {
+    let p = a.p
+    v.row("header",ui.Box { align: .Center, gap: SP3 }) { mut v =>
+        v.canvas_static("brand",ui.Size { w: SP8, h: SP8 }) { mut c =>
+            let center = ui.canvas.Pt.new(SP4,SP4)
+            for i in 0..3 {
+                let angle = -2.1 + i.to_f32() * 0.7
+                c.arc(center,13.5 - i.to_f32() * 4.5,angle,angle + 4.9,ui.canvas.StrokeStyle { ink: ink(p.accent), width: 2.8, caps: ui.CAP_ROUND })
+            }
+        }
+        v.text("name",if small && a.demo { "Naga · Demo" } else if small { "Naga" } else { "Naga Control" },face(mut v,if small { T_BODY } else { T_TITLE },FACE_STRONG,p.text))
+        v.space()
+        if !small {
+            dot(mut v,if a.online { p.accent } else { p.amber })
+            let connection = if a.online { mode_name(a.mouse.mode) } else if a.busy { "Connecting" } else { "Offline" }
+            v.text("model","Naga V3 Pro  /  $connection",face(mut v,T_SMALL,FACE_TEXT,p.muted))
+        }
+        if a.online && (!small || v.width() >= 480.0) {
+            let charge = a.anim.at(0)
+            v.canvas_static("battery",ui.Size { w: SP6,h: SP6 }) { mut c =>
+                let center = ui.canvas.Pt.new(SP3,SP3)
+                let pen = ui.canvas.StrokeStyle { width: 3.0, ink: ink(p.track), caps: ui.CAP_ROUND }
+                c.arc(center,9.0,0.0,std.f32.TAU,pen)
+                if charge > 0.0 { c.arc(center,9.0,-std.f32.PI / 2.0,std.f32.TAU * (charge - 0.25),ui.canvas.StrokeStyle { ink: ink(if charge < 0.15 { p.red } else { p.accent }), ..pen }) }
+            }
+            v.text("percent","${a.mouse.battery}%",face(mut v,T_SMALL,FACE_NUM,p.text))
+        }
+        button(mut v,p,"refresh",if a.busy { "Reading…" } else { "Refresh" },.Fixed(96.0),false,!a.busy,.Refresh)
+        button(mut v,p,"theme",if p.light { "Dark" } else { "Light" },.Fixed(64.0),false,true,.Theme)
+    }
+    let wrap = v.width() < 590.0
+    let rows = if wrap { 2u64 } else { 1u64 }
+    for row in 0..rows {
+        v.row_at("tabs",row,ui.Box { gap: SP2 }) { mut v =>
+            for i in 0..5 {
+                if wrap && i / 3 != row { continue }
+                let active = a.tab == i
+                v.col_ix(i,ui.Box { w: if small { .Fill } else { .Hug }, gap: SP1 }) { mut v =>
+                    let s = v.style(ui.Style { font: ui.Font.aligned(if small { T_SMALL } else { T_BODY },FACE_STRONG,.Center), pad: ui.Insets.xy(if small { SP1 } else { SP3 },SP2), bg: .Some(ink(p.page)),
+                        color: .Some(ink(if active { p.accent } else { p.muted })), hover_color: .Some(ink(p.text)), hover_bg: .Some(ink(p.raised)), radius: RADIUS_SMALL })
+                    v.button_box("nav",TABS[i],if small { .Fill } else { .Hug },.Fixed(HIT),s,.Tab(i))
+                    v.rect("underline",ui.Box { h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(ink(if active { p.accent } else { p.line })) }) })
+                }
+            }
+        }
+    }
+}
+fn dial(mut v: ui.View<Msg>, a: App, size: f32, power: bool) {
+    let p = a.p
+    let count = if power { 2u64 } else { a.table.count() }
+    let selected = if power { 0u64 } else { a.table.active() }
+    let center = size * 0.5
+    v.stack("instrument",ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+        v.canvas_static("rings",ui.Size { w: size,h: size }) { mut c =>
+            let q = ui.canvas.Pt.new(center,center)
+            let start = std.f32.PI * 0.75
+            let sweep = std.f32.PI * 1.5
+            for i in 0..61 {
+                let angle = start + sweep * i.to_f32() / 60.0
+                let r = size * 0.48
+                let inner = r - size * (if i % 5 == 0 { 0.032 } else { 0.014 })
+                c.line(ui.canvas.Pt.new(center + angle.cos() * inner,center + angle.sin() * inner),
+                    ui.canvas.Pt.new(center + angle.cos() * r,center + angle.sin() * r),
+                    ui.canvas.StrokeStyle { width: 1.5, ink: ink(if i % 5 == 0 { p.muted } else { p.track }) })
+            }
+            for i in 0..count {
+                let r = size * (0.417 - i.to_f32() * 0.045)
+                let level = if power { a.anim.at(if i == 0 { 0 } else { 6 }) } else { a.anim.at(i + 1) }
+                let pen = ui.canvas.StrokeStyle { width: size * (if i == selected { 0.029 } else { 0.018 }), ink: ink(p.track), caps: ui.CAP_ROUND }
+                c.arc(q,r,start,start + sweep,pen)
+                if level > 0.0 {
+                    let hue = if i == selected { p.accent } else { p.blue }
+                    c.arc(q,r,start,start + sweep * level,ui.canvas.StrokeStyle { ink: ink(hue), ..pen })
+                }
+            }
+        }
+        v.col("reading",ui.Box { h: .Fill, align: .Center, justify: .Center, gap: SP1 }) { mut v =>
+            let value = if power { "${a.mouse.battery}%" } else { "${a.table.axis(selected,0)}" }
+            v.text("value",value,face(mut v,(size * 0.116).round(),FACE_STRONG,p.text))
+            v.text("unit",if power { "BATTERY" } else { "DPI" },face(mut v,T_SMALL,FACE_NUM,p.muted))
+        }
+        v.col("legend",ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: (size * 0.10).round() } }) { mut v =>
+            v.text("caption",if power { "${a.minutes} min" } else { "Stage ${selected + 1}" },face(mut v,T_BODY,FACE_STRONG,p.accent))
+        }
+    }
+}
+fn gauge_panel(mut v: ui.View<Msg>, a: App, width: f32, h: f32, power: bool) {
+    let p = a.p
+    let size = std.num.min(DIAL_MAX,width - SP6 * 2.0)
+    v.col("gauge",ui.Box { w: .Fixed(width), min_h: h, align: .Center, justify: .Center, gap: SP3, style: panel(mut v,p,SP5) }) { mut v =>
+        v.text("label",if power { "Battery & sleep" } else if a.table != a.mouse.table { "Sensitivity preview" } else { "Active sensitivity" },face(mut v,T_BODY,FACE_STRONG,p.text))
+        dial(mut v,a,size,power)
+        if power { v.text("timer","Inner ring · sleep after ${a.minutes} min",face(mut v,T_SMALL,FACE_TEXT,p.blue)) }
+        else {
+            let i = a.table.active()
+            v.text("xy","X  ${a.table.axis(i,0)}     Y  ${a.table.axis(i,1)}",face(mut v,T_SMALL,FACE_NUM,p.muted))
+            v.text("order","Outside to inside · stages 1–${a.table.count()}",face(mut v,T_SMALL,FACE_TEXT,p.muted))
+        }
+    }
+}
+fn axis_field(mut v: ui.View<Msg>, a: App, i: u64, j: u64) {
+    let p = a.p
+    let text = a.fields[2 * i + j]
+    let n = a.table.axis(i,j)
+    let valid = (text.parse_u64() ?? 0) == n
+    let font = ui.Font.sized(T_BODY,FACE_NUM)
+    let style = v.style(ui.Style { bg: .Some(ink(p.page)), color: .Some(ink(if !valid { p.red } else if n != a.mouse.table.axis(i,j) { p.accent } else { p.text })),
+        radius: RADIUS_SMALL, border_w: 1.0, border: .Some(ink(if valid { p.line } else { p.red })), pad: ui.Insets.xy(SP2,0.0), font })
+    if a.busy { v.text_box("reading$j",text,.Fixed(EDIT_W),.Hug,face(mut v,T_BODY,FACE_NUM,p.muted)) }
+    else { v.field("axis$j","Stage ${i + 1} ${if j == 0 { "X" } else { "Y" }} DPI",text,ui.FieldSpec { w: .Fixed(EDIT_W), h: .Fixed(HIT), style, font: .Some(font) }) { move s => Msg.Dpi(i,j,move s) } }
+}
+fn step_value(n: f32, direction: i64, spec: ui.kit.SliderSpec) -> f32 {
+    if spec.max != 1.0 { return ui.kit.slider_step_by(n,direction,spec) }
+    let dpi = (100.0f32 * 500.0f32.pow(n)).round().to_i64()
+    let next = if direction > 0 { (dpi / 50 + 1) * 50 } else { ((dpi - 1) / 50) * 50 }
+    dpi_ratio(std.num.clamp(next,100,50000).to_u64())
+}
+// Pointer and keyboard use the same snapping function and range.
+fn slider(mut v: ui.View<Msg>, p: Palette, key: str, label: str, n: f32, spec: ui.kit.SliderSpec, send: |f32| -> Msg) {
+    let w = spec.width
+    let ratio = ui.kit.slider_ratio(n,spec)
+    v.stack(key,ui.Box { w: .Fixed(w), h: .Fixed(HIT) }) { mut v =>
+        if !spec.disabled {
+            let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+            v.button_box("action","",.Fill,.Fill,hit,send(step_value(n,1,spec)))
+            v.describe_label(label)
+            v.describe_range(n,spec.min,spec.max,true,true)
+            v.on_drag { ev =>
+                if ev.kind is .Cancel { return .None }
+                let r = (ev.x - ev.rect.x - THUMB) / (ev.rect.w - 2.0 * THUMB)
+                let value = ui.kit.slider_from_ratio(r,spec)
+                if value == n { .None } else { .Some(send(value)) }
+            }
+            v.on_key(.Left,ui.Mods {},send(step_value(n,-1,spec)))
+            v.on_key(.Right,ui.Mods {},send(step_value(n,1,spec)))
+            v.on_key(.Down,ui.Mods {},send(step_value(n,-1,spec)))
+            v.on_key(.Up,ui.Mods {},send(step_value(n,1,spec)))
+            v.on_key(.Home,ui.Mods {},send(spec.min))
+            v.on_key(.End,ui.Mods {},send(spec.max))
+        }
+        v.canvas_static("rail",ui.Size { w,h: HIT }) { mut c =>
+            let y = HIT * 0.5
+            let x = THUMB + ratio * (w - 2.0 * THUMB)
+            let start = ui.canvas.Pt.new(THUMB,y)
+            let end = ui.canvas.Pt.new(x,y)
+            let pen = ui.canvas.StrokeStyle { width: TRACK, ink: ink(p.track), caps: ui.CAP_ROUND }
+            c.line(start,ui.canvas.Pt.new(w - THUMB,y),pen)
+            if ratio > 0.0 { c.line(start,end,ui.canvas.StrokeStyle { ink: ink(p.accent), ..pen }) }
+            c.arc(end,THUMB * 0.5,0.0,std.f32.TAU,ui.canvas.StrokeStyle { ink: ink(p.text), width: THUMB })
+        }
+        v.decorative()
+    }
+}
+fn dpi_editor(mut v: ui.View<Msg>, a: App, w: f32, row_h: f32) {
+    let p = a.p
+    let narrow = w < 540.0
+    v.row("heading",ui.Box { align: .Center, gap: SP2 }) { mut v =>
+        heading(mut v,p,"DPI stages")
+        v.space()
+        button(mut v,p,"advanced","X / Y axes",.Hug,a.advanced,!a.busy,.Advanced)
+    }
+    note(mut v,"hint","Select a stage, then drag or enter 100–50,000 DPI.",p.muted)
+    for i in 0..a.table.count() {
+        let active = a.table.active() == i
+        let current = a.mouse.table.active() == i
+        let label = if current { "Active" } else if active { "Next" } else { "Stage" }
+        let width = w - BADGE_W - EDIT_W - SP4 * 2.0
+        v.col_ix(i,ui.Box { min_h: row_h, gap: SP2, justify: .Center }) { mut v =>
+            v.row("stage",ui.Box { align: .Center, gap: SP4 }) { mut v =>
+                button(mut v,p,"pick","$label ${i + 1}",.Fixed(BADGE_W),active,!a.busy,.Stage(i))
+                if !narrow {
+                    slider(mut v,p,"dpi","Stage ${i + 1}",dpi_ratio(a.table.axis(i,0)),ui.kit.SliderSpec { width, step: 0.002, disabled: a.busy }) { x =>
+                        let n = (2.0f32 * 500.0f32.pow(x)).round().to_u64() * 50
+                        Msg.Dpi(i,0,"$n")
+                    }
+                } else { v.space() }
+                axis_field(mut v,a,i,0)
+            }
+            if narrow {
+                slider(mut v,p,"dpi","Stage ${i + 1}",dpi_ratio(a.table.axis(i,0)),ui.kit.SliderSpec { width: w, step: 0.002, disabled: a.busy }) { x =>
+                    Msg.Dpi(i,0,"${(2.0f32 * 500.0f32.pow(x)).round().to_u64() * 50}")
+                }
+            }
+            if a.advanced || !a.linked[i] {
+                v.row("y",ui.Box { align: .Center, gap: SP2 }) { mut v =>
+                    button(mut v,p,"link",if a.linked[i] { "Linked" } else { "Link X/Y" },.Fixed(BADGE_W),a.linked[i],!a.busy,.Link(i))
+                    v.space()
+                    v.text("label","Y",face(mut v,T_SMALL,FACE_NUM,p.muted))
+                    axis_field(mut v,a,i,1)
+                }
+            }
+            v.rect("rule",ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(ink(p.line)) }) })
+        }
+    }
+    if !a.valid() { note(mut v,"invalid","Enter a whole number from 100 to 50,000.",p.red) }
+}
+
+fn lighting(mut v: ui.View<Msg>, a: App, w: f32) {
+    let p = a.p
+    let z = a.zone
+    let l = a.lights[z]
+    let e = l.effect
+    heading(mut v,p,"Lighting")
+    v.row("zones",ui.Box { gap: SP2 }) { mut v =>
+        for i in 0..3 {
+            let tag = if a.lights[i].same(a.mouse.lights[i]) { "" } else { " •" }
+            choice(mut v,a,"zone$i","${ZONE_NAMES[i]}$tag",z == i,.Zone(i))
+        }
+    }
+    v.row("modes",ui.Box { gap: SP2 }) { mut v =>
+        for (mode,label) in [(1u8,"Static"),(3u8,"Spectrum"),(4u8,"Wave"),(0u8,"Off")] {
+            choice(mut v,a,"mode$mode",label,e[0] == mode,.Effect(mode))
+        }
+    }
+    if e[0] == 1 {
+        v.row("colors",ui.Box { gap: SP2 }) { mut v =>
+            for rgb in SWATCHES {
+                let selected = ui.rgb_bytes(rgb) == [e[4],e[5],e[6]]
+                let s = v.style(ui.Style { bg: .Some(ink(rgb)), radius: RADIUS_SMALL, border: .Some(ink(p.muted)),border_w: 1.0,
+                    color: .Some(ink(0x101820)),font: ui.Font.aligned(T_BODY,FACE_STRONG,.Center),pad: ui.Insets.xy(SP1,SP2) })
+                if a.busy { v.rect("swatch$rgb",ui.Box { h: .Fixed(HIT),style: s }); continue }
+                v.button_box("rgb$rgb",if selected { "✓" } else { "" },.Fill,.Fixed(HIT),s,.Color(rgb))
+                let c = ui.rgb_bytes(rgb)
+                v.describe_label("RGB ${c[0]} ${c[1]} ${c[2]}")
+            }
+        }
+    } else if e[0] == 4 {
+        v.row("direction",ui.Box { gap: SP2 }) { mut v =>
+            choice(mut v,a,"left","Left",e[1] == 1,.Channel(1,1))
+            choice(mut v,a,"right","Right",e[1] == 2,.Channel(1,2))
+        }
+    } else if e[0] != 3 && e[0] != 0 { note(mut v,"other","Custom effect · brightness only",p.amber) }
+    for (i,name) in [(0u64,"Brightness"),(4u64,"Red"),(5u64,"Green"),(6u64,"Blue"),(2u64,"Speed")] {
+        if i == 2 && e[0] != 4 || i >= 4 && e[0] != 1 { continue }
+        let n = if i == 0 { l.level } else { e[i] }
+        v.row_at("channel",i,ui.Box { align: .Center, gap: SP2 }) { mut v =>
+            v.text_box("name",name,.Fixed(EDIT_W),.Hug,face(mut v,T_SMALL,FACE_TEXT,p.muted))
+            slider(mut v,p,"slider",name,n.to_f32(),ui.kit.SliderSpec { width: w - EDIT_W - SP8 - SP4, max: 255.0, step: 1.0, disabled: a.busy }) { x => Msg.Channel(i,x.round().to_u8()) }
+            v.text_box("value","$n",.Fixed(SP8),.Hug,face(mut v,T_SMALL,FACE_NUM,p.text))
+        }
+    }
+    if e[0] == 1 {
+        let rgb = e[4].to_u32() * 65536 + e[5].to_u32() * 256 + e[6].to_u32()
+        v.rect("sample",ui.Box { h: .Fixed(SP4), style: v.style(ui.Style { bg: .Some(ink(rgb)), radius: SP2 }) })
+    } else { note(mut v,"all","Changing effects may affect all three zones.",p.amber) }
+    if !a.demo { button(mut v,p,"load","Load saved",.Hug,false,!a.busy,.Load) }
+}
+fn buttons(mut v: ui.View<Msg>, a: App, w: f32) {
+    let p = a.p
+    let slot = a.mouse.slot
+    let b = a.binding.live
+    let old = a.mouse.binding
+    let ready = a.binding == old && !a.busy
+    v.row("title",ui.Box { align: .Center }) { mut v =>
+        heading(mut v,p,slot_name(slot))
+        v.space()
+        button(mut v,p,"undo","Undo last change",.Hug,false,a.can_undo() && !a.busy,.Undo)
+    }
+    for (start,end,label) in [(0u64,3u64,"Top"),(3u64,5u64,"2-side"),(5u64,11u64,"12-side"),(11u64,17u64,""),(17u64,23u64,"6-side")] {
+        v.row_at("slots",start,ui.Box { gap: SP1,align: .Center }) { mut v =>
+            v.text_box("plate",label,.Fixed(64.0),.Hug,face(mut v,T_SMALL,FACE_TEXT,p.muted))
+            for i in start..end {
+                let s = SLOTS[i]
+                let name = match s { 11 => "Front",12 => "Rear",_ => if s < 64 { slot_name(s) } else if s < 80 { "${s - 63}" } else { "${s - 79}" } }
+                button(mut v,p,"slot$s",name,.Fill,s == slot,ready,.Slot(s))
+            }
+        }
+    }
+    v.rect("separator",ui.Box { h: .Fixed(1.0),style: v.style(ui.Style { bg: .Some(ink(p.line)) }) })
+    v.text_box("current","Live: ${describe(old.live)}     Stored: ${describe(old.stored)}",.Fill,.Hug,face(mut v,T_BODY,FACE_STRONG,p.text))
+    if old.live != old.stored && known(old.live) && a.binding == old {
+        button(mut v,p,"adopt","Use live action for both",.Hug,false,ready,.AdoptLive)
+    }
+    v.row("actions",ui.Box { gap: SP1 }) { mut v =>
+        for i in 0..4 { choice(mut v,a,"action$i",ACTION_NAMES[i],b == ACTIONS[i],.Action(i)) }
+    }
+    v.row("keyboard",ui.Box { gap: SP1 }) { mut v =>
+        choice(mut v,a,"middle","Middle click",b == ACTIONS[4],.Action(4))
+        choice(mut v,a,"key",if keyboard(b) { describe(b) } else { "Choose key" },keyboard(b) || a.keys,.Keys)
+    }
+    if a.keys {
+        for r in 0..11 {
+            v.row_at("keys",r,ui.Box { gap: SP1 }) { mut v =>
+                for i in r * 6..r * 6 + 6 {
+                    let name = match i { 38 => "Bksp", 45 => "\\", 46 => "#", 48 => "'", 49 => "`", 53 => "Caps", _ => KEYS[i] }
+                    choice(mut v,a,"k$i",name,keyboard(b) && b[3].to_u64() == i + 4,.Key(i))
+                }
+            }
+        }
+    }
+    if keyboard(b) {
+        v.row("mods",ui.Box { gap: SP2 }) { mut v =>
+            for (mask,name) in [(1u8,"Ctrl"),(2u8,"Shift"),(4u8,"Alt")] { choice(mut v,a,name,name,(b[2] & mask) != 0,.Mod(mask)) }
+        }
+    }
+    v.rect("divider",ui.Box { h: .Fixed(1.0),style: v.style(ui.Style { bg: .Some(ink(p.line)) }) })
+    v.text_box("quick","Top presets · apply immediately",.Fill,.Hug,face(mut v,T_BODY,FACE_STRONG,p.amber))
+    note(mut v,"top","Front: ${describe(a.mouse.top[0].live)}     Rear: ${describe(a.mouse.top[1].live)}",p.muted)
+    v.row("pair",ui.Box { gap: SP2 }) { mut v =>
+        button(mut v,p,"nav","Forward / Back",.Fill,false,ready,.Pair(true))
+        button(mut v,p,"dpi","Restore DPI up / down",.Fill,false,ready,.Pair(false))
+    }
+}
+fn preview(mut v: ui.View<Msg>, a: App, photo: u64, width: f32) {
+    let size = ui.Size { w: width,h: width * (if photo == 0 { 4.0 / 3.0 } else { 0.5625 }) }
+    let p = a.p
+    let slot = a.mouse.slot
+    v.stack("device",ui.Box { w: .Fixed(width),h: .Fixed(size.h) }) { mut v =>
+        v.image("mouse",size,a.photos[photo])
+        v.canvas_static("markers",size) { mut c =>
+            if a.tab == 1 {
+                for i in 0..3 {
+                    let l = a.lights[i]
+                    let level = if l.effect[0] == 0 { 0u32 } else { l.level.to_u32() }
+                    let rgb = if l.effect[0] == 1 { [l.effect[4],l.effect[5],l.effect[6]] } else { ui.rgb_bytes(p.accent) }
+                    let color = ui.Color.srgb((rgb[0].to_u32() * level / 255).to_u8(),(rgb[1].to_u32() * level / 255).to_u8(),(rgb[2].to_u32() * level / 255).to_u8(),1.0)
+                    let x = size.w * (if i == 2 { 0.21 } else { 0.50 })
+                    let y = size.h * [0.255f32,0.785,0.53][i]
+                    let dx = if i == 1 { size.w * 0.07 } else { 0.0 }
+                    let dy = if i == 0 { size.h * 0.037 } else { 0.0 }
+                    let pen = ui.canvas.StrokeStyle { ink: color,width: SP1,caps: ui.CAP_ROUND }
+                    for offset in [-0.036f32,0.036] {
+                        let ox = if i == 0 { offset * size.w } else { 0.0 }
+                        c.line(ui.canvas.Pt.new(x + ox - dx,y - dy),ui.canvas.Pt.new(x + ox + dx,y + dy),pen)
+                    }
+                    c.arc(ui.canvas.Pt.new(x,y),if i == 2 { SP3 } else { size.w * 0.091 },0.0,std.f32.TAU,
+                        ui.canvas.StrokeStyle { width: if i == a.zone { 3.0 } else { 1.0 },ink: if i == a.zone { ink(p.accent) } else { ink(p.muted) } })
+                }
+            } else {
+                let (x,y) = match slot {
+                    3 => (0.5f32,0.255f32)
+                    11 => (0.5f32,0.411f32)
+                    12 => (0.5f32,0.489f32)
+                    4 => (0.877f32,0.448f32)
+                    5 => (0.809f32,0.483f32)
+                    _ => {
+                        let six = slot >= 80
+                        let k = slot.to_u64() - (if six { 80 } else { 64 })
+                        let cols = if six { 3u64 } else { 4u64 }
+                        let col = (k % cols).to_f32()
+                        let row = (k / cols).to_f32()
+                        (if six { 0.567 + col * 0.035 + row * 0.012 } else { 0.325 + col * 0.025 + row * 0.009 },
+                            if six { 0.485 - col * 0.019 + row * 0.064 } else { 0.499 - col * 0.021 + row * 0.048 })
+                    }
+                }
+                let at = ui.canvas.Pt.new(x * size.w,y * size.h)
+                c.arc(at,SP3,0.0,std.f32.TAU,ui.canvas.StrokeStyle { ink: ink(0x111820),width: 6.0 })
+                c.arc(at,SP3,0.0,std.f32.TAU,ui.canvas.StrokeStyle { ink: ink(0x69F0B7),width: 3.0 })
+            }
+        }
+        if a.tab == 1 && !a.busy {
+            for (i,x,y) in [(0u64,0.50f32,0.255f32),(1u64,0.50f32,0.785f32),(2u64,0.21f32,0.53f32)] {
+                let r = std.num.max(SP6,width * 0.093)
+                v.col_ix(i,ui.Box { w: .Fill,h: .Fill,pad: ui.Insets { left: size.w * x - r,top: size.h * y - r } }) { mut v =>
+                    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+                    v.button_box("select","",.Fixed(2.0 * r),.Fixed(2.0 * r),clear,.Zone(i))
+                    v.describe_label(ZONE_NAMES[i])
+                }
+            }
+        }
+    }
+}
+fn editor(mut v: ui.View<Msg>, a: App, width: f32, h: f32) {
+    let p = a.p
+    let pad = if width < COMPACT { SP4 } else { SP6 }
+    let w = width - 2.0 * pad
+    let compact = h == 0.0 && v.height() < 760.0
+    let gap = if !compact { SP3 } else if a.tab == 2 { SP1 } else { SP2 }
+    v.col("editor",ui.Box { min_h: h, gap, style: panel(mut v,p,pad) }) { mut v =>
+        match a.tab {
+            0 => dpi_editor(mut v,a,w,if compact { 52.0 } else { std.num.clamp(((h - 154.0) / a.table.count().to_f32()).floor(),ROW_MIN,ROW_MAX) })
+            1 => lighting(mut v,a,w)
+            2 => buttons(mut v,a,w)
+            3 => {
+                v.row("timings",ui.Box { align: .Center }) { mut v =>
+                    heading(mut v,p,"Configuration times")
+                    v.space()
+                    button(mut v,p,"copy","Copy trace",.Hug,false,true,.Copy)
+                }
+                note(mut v,"info","Last operation · ${a.ms} ms total. These times exclude pointer latency.",p.muted)
+                for i in 0..a.steps.len() {
+                    let s = a.steps[i]
+                    v.row_at("steps",i,ui.Box { gap: SP2, align: .Center }) { mut v =>
+                        v.text_box("what",s.label,.Fill,.Hug,face(mut v,T_BODY,FACE_TEXT,p.text))
+                        v.text("time","${s.ms} ms",face(mut v,T_BODY,FACE_NUM,p.accent))
+                    }
+                }
+            }
+            _ => {
+                heading(mut v,p,"Sleep timer")
+                note(mut v,"hint","Put the mouse to sleep after ${a.minutes} minutes of inactivity.",p.muted)
+                slider(mut v,p,"minutes","Minutes",a.minutes.to_f32(),ui.kit.SliderSpec { width: w, min: 1.0, max: 15.0, step: 1.0, disabled: a.busy }) { x => Msg.Timer(x.round().to_u64()) }
+                for i in 0..3 {
+                    v.row_at("choices",i,ui.Box { gap: SP2 }) { mut v =>
+                        for n in 1 + i * 5..6 + i * 5 { choice(mut v,a,"n$n","$n",a.minutes == n,.Timer(n)) }
+                    }
+                }
+            }
+        }
+    }
+}
+fn draw(a: App, mut v: ui.View<Msg>) {
+    let p = a.p
+    let width = v.width()
+    let height = v.height()
+    let small = width < COMPACT
+    let pad = if small { SP3 } else { SP6 }
+    let w = std.num.min(CONTENT_MAX,width - 2.0 * pad)
+    let h = std.num.clamp(height - 212.0, 440.0, 800.0)
+    for (ch,d) in [(43u32,100i64),(61u32,100i64),(45u32,-100i64),(48u32,0i64)] {
+        // Blood maps the physical Ctrl key to the primary modifier on Linux and Windows.
+        v.key(.Char { ch },ui.Mods { cmd: true },.Zoom(d))
+        if d > 0 { v.key(.Char { ch },ui.Mods { cmd: true,shift: true },.Zoom(d)) }
+    }
+    v.col("root",ui.Box { h: .Fill, align: .Center, pad: ui.Insets.all(pad), style: v.style(ui.Style { bg: .Some(ink(p.page)) }) }) { mut v =>
+        v.col("page",ui.Box { w: .Fixed(w), h: .Fill, gap: if small { SP2 } else { SP4 } }) { mut v =>
+            if a.confirm_refresh || a.closing {
+                v.col("confirm",ui.Box { style: panel(mut v,p,SP4),gap: SP3 }) { mut v =>
+                    heading(mut v,p,if a.busy { "Finishing operation…" } else if a.closing { "Close Naga Control?" } else { "Refresh from mouse?" })
+                    if a.dirty() { note(mut v,"drafts","Unsaved edits on all tabs will be lost.",p.amber) }
+                    if a.closing && a.pending.len() > 0 {
+                        button(mut v,p,"save","Retry local saves (${a.pending.len()})",.Hug,false,!a.busy,.Save)
+                    }
+                    v.row("answers",ui.Box { gap: SP2 }) { mut v =>
+                        button(mut v,p,"cancel","Cancel",.Hug,true,true,.Cancel)
+                        if !a.busy { button(mut v,p,"discard",if a.closing { "Discard and close" } else { "Discard and refresh" },.Hug,false,true,.Discard) }
+                    }
+                }
+                return
+            }
+            header(mut v,a,small)
+            if a.pending.len() > 0 {
+                v.row("pending",ui.Box { gap: SP2 }) { mut v =>
+                    button(mut v,p,"save","Retry local saves (${a.pending.len()})",.Hug,false,!a.busy,.Save)
+                }
+            }
+            if a.status != "" { note(mut v,"status",a.status,if a.online { p.accent } else { p.amber }) }
+            let limited = (a.mouse.limited && (a.tab == 1 || a.tab == 2)) || (a.tab == 0 && a.table.count() == 0) || (a.tab == 4 && a.minutes == 0)
+            v.scroll("scroll${a.tab}",ui.Box { h: .Fill }) { mut v =>
+                if !a.online && a.tab != 3 {
+                    v.col("offline",ui.Box { gap: SP4, style: panel(mut v,p,SP6) }) { mut v =>
+                        heading(mut v,p,if a.busy { "Reading mouse…" } else { "Check connection" })
+                        if !a.busy {
+                            note(mut v,"retry","Wake your mouse and try again. Refresh discards edits.",p.muted)
+                            button(mut v,p,"again","Try again",.Hug,true,true,.Retry)
+                        }
+                    }
+                } else if limited {
+                    note(mut v,"limited","Unavailable on this connection. Check the receiver and refresh.",p.amber)
+                } else {
+                    let gauge = a.tab == 0 || a.tab == 4
+                    let photo = if a.tab == 2 && (a.mouse.slot >= 64 || a.mouse.slot == 4 || a.mouse.slot == 5) { 1u64 } else { 0u64 }
+                    let split = width >= DESKTOP && (gauge || (a.tab != 3 && !a.photos[photo].is_none()))
+                    if split {
+                        let side = std.num.clamp((w * 0.37).round(),DIAL_MIN + SP6 * 2.0,w - 572.0)
+                        v.row("columns",ui.Box { gap: SP4 }) { mut v =>
+                            if gauge { gauge_panel(mut v,a,side,h,a.tab == 4) }
+                            else {
+                                v.col("preview",ui.Box { w: .Fixed(side), min_h: h, align: .Center, justify: .Center, gap: SP3, style: panel(mut v,p,SP4) }) { mut v =>
+                                    let size = std.num.min(side - SP8,if photo == 0 { h * 0.61 } else { h })
+                                    preview(mut v,a,photo,size)
+                                    v.text("selection",if a.tab == 1 { ZONE_NAMES[a.zone] } else { slot_name(a.mouse.slot) },face(mut v,T_BODY,FACE_STRONG,p.accent))
+                                }
+                            }
+                            editor(mut v,a,w - side - SP4,h)
+                        }
+                    } else {
+                        v.col("single",ui.Box { gap: SP4 }) { mut v =>
+                            editor(mut v,a,w,0.0)
+                            if gauge { gauge_panel(mut v,a,w,0.0,a.tab == 4) }
+                        }
+                    }
+                }
+            }
+            if a.online && a.tab != 3 && !limited { footer(mut v,a) }
+        }
+    }
+}

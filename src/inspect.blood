@@ -1,0 +1,96 @@
+namespace naga
+
+fn motion_trace() -> u8 needs { std.sys.Stdio } {
+    let a = App { mouse: demo_mouse(), online: true, minutes: 5 }
+    a.set_table(demo_mouse().table)
+    a.targets()
+    let scene = ui.Scene.new<Msg>(1180.0,780.0)
+    let sh = ui.Window.headless(.Dark)
+    let previous = 0.0f32
+    let accent = ink(a.p.accent)
+    std.sys.Stdio.eprintln("ns,battery,stage3,encoded_stage3")
+    for i in 0..121 {
+        let _ = a.anim.advance(i * FRAME_NS)
+        if i == 12 || i == 39 { a.anim.target(3,if i == 12 { 0.1 } else { 0.82 }) }
+        scene.invalidate()
+        let _ = scene.step_with(a,mut sh,ui.OutlineText {},draw)
+        let measured = 0.0f32
+        let rings = 0u64
+        let center = (0.0f32,0.0f32)
+        for s in sh.core.fb.strokes {
+            let c = std.simd.f32x4.to_array(s.ctrl)
+            let e = std.simd.f32x4.to_array(s.end_w)
+            if (c[2] - std.f32.PI * 0.75).abs() > 0.0001 || e[0] < 60.0 { continue }
+            if rings == 0 { center = (c[0],c[1]) }
+            if center != (c[0],c[1]) { return 2 }
+            rings += 1
+            let color = std.simd.f16x4.to_array(s.ink)
+            if (color[0].to_f32() - accent.r).abs() < 0.002 && (color[1].to_f32() - accent.g).abs() < 0.002 {
+                measured = (c[3] - c[2]) / (std.f32.PI * 1.5)
+            }
+        }
+        std.sys.Stdio.eprintln("${i * FRAME_NS},${a.anim.at(0)},${a.anim.at(3)},$measured")
+        if rings != (if i == 0 { 5 } else { 10 }) || (measured - a.anim.at(3)).abs() > 0.0001 ||
+            (measured - previous).abs() > 0.15 || (i == 90 && (measured - 0.82).abs() > 0.0082) { return 2 }
+        previous = measured
+    }
+    if a.anim.active() { 2 } else { 0 }
+}
+fn findings(scene: ui.Scene<Msg>, theme: ui.tokens.Theme) -> Vec<ui.LayoutFinding> {
+    let cfg = ui.LayoutLintConfig.strict()
+    cfg.min_hit_pt = 24.0
+    cfg.theme = theme
+    cfg.flags = cfg.flags | ui.LINT_CONCENTRIC_RADIUS | ui.LINT_FOCUS_IN_HIDDEN_FADE
+    // Layout depends on the viewport. Vertical clipping inside the page scroll is intentional.
+    let found = ui.lint_layout(scene,cfg).filter { f =>
+        !(f.rule is .ViewportRead) && !(f.rule.slug() == "clip_violation" && f.rect.x >= 0.0 && f.rect.right() <= scene.vp().w)
+    }
+    ui.lint_contrast(scene,ui.ContrastConfig { theme },mut found)
+    move found
+}
+fn render(mut a: App, path: str, w: f32, h: f32) -> u8 needs { Desktop } {
+    let sim = Link { mode: .Demo, address: 1 }
+    a.accept(execute(Job {},true,mut sim))
+    a.anim.settle()
+    let theme = a.p.palette()
+    let sh = if path == "" { ui.Window.headless(theme) } else { ui.Window.open(w,h,"Naga",theme,.Headless { scale: .Scale1x }) }
+    defer sh.close()
+    if path != "" {
+        if !sh.is_open() { std.sys.Stdio.eprintln("Cannot open headless surface"); return 2 }
+        let made: Option<()> = try std.sys.Fs.make_dir_all(path)
+        if made is .None { return 2 }
+        let _ = sh.font(FACE_TEXT,"Inter",0)
+        let _ = sh.font(FACE_STRONG,"Inter",2)
+        photos(mut a,mut sh)
+    }
+    let ok = true
+    for t in 0..5 {
+        a.tab = t
+        let scene = ui.Scene.new<Msg>(w,h)
+        scene.prefer(.Instant)
+        if path == "" { let _ = scene.step_with(a,mut sh,ui.OutlineText {},draw) }
+        else {
+            let _ = scene.step_host_with(a,mut sh,draw)
+            scene.invalidate()
+            let kind = scene.step_host_with(a,mut sh,draw)
+            let _ = sh.present_offscreen(mut scene,kind,true)
+            if !sh.screenshot("$path/${TABS[t]}.png") { return 2 }
+        }
+        let fs = findings(scene,theme)
+        if path != "" {
+            let px = sh.pixel_size()
+            let data = Vec.filled(px.w.to_u64() * px.h.to_u64() * 4,0u8)
+            let _ = sh.read_pixels(mut data)
+            ui.lint_contrast_pixels(scene,data.view_of(),ui.PixelGrid { width: px.w,height: px.h,px_per_pt: 1.0 },ui.ContrastConfig { theme },mut fs)
+        }
+        let root = ui.key("root").child("page")
+        for id in [root,root.child("header"),root.child("scroll$t")] {
+            if scene.rect_of(id) is .Some(r) { std.sys.Stdio.eprintln("${TABS[t]} ${r.x},${r.y} ${r.w}x${r.h}") }
+        }
+        for f in fs {
+            std.sys.Stdio.eprintln("${TABS[t]} ${f.rule.slug()} ${f.detail} ${f.rect.x},${f.rect.y} ${f.rect.w}x${f.rect.h} ${f.measured}/${f.limit}")
+            ok = false
+        }
+    }
+    if ok { 0 } else { 1 }
+}

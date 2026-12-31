@@ -1,0 +1,121 @@
+namespace naga
+
+// One 4 pt rhythm. All geometry and color come from here.
+const SP1: f32 = 4.0
+const SP2: f32 = 8.0
+const SP3: f32 = 12.0
+const SP4: f32 = 16.0
+const SP5: f32 = 20.0
+const SP6: f32 = 24.0
+const SP8: f32 = 32.0
+const RADIUS: f32 = 16.0
+const RADIUS_SMALL: f32 = 9.0
+const CONTENT_MAX: f32 = 1640.0
+const DESKTOP: f32 = 940.0
+const COMPACT: f32 = 700.0
+const EDIT_W: f32 = 84.0
+const SMALL_BTN: f32 = 32.0
+const BADGE_W: f32 = 74.0
+const DIAL_MAX: f32 = 392.0
+const DIAL_MIN: f32 = 232.0
+const ROW_MIN: f32 = 64.0
+const ROW_MAX: f32 = 110.0
+const HIT: f32 = 36.0
+const BUTTON_PAD: f32 = 10.0
+const THUMB: f32 = 8.0
+const TRACK: f32 = 5.0
+const FACE_TEXT: u8 = ui.FACE_USER
+const FACE_STRONG: u8 = ui.FACE_USER + 1
+const FACE_NUM: u8 = ui.FACE_TABULAR_MONO
+const T_HERO: f32 = 30.0
+const T_TITLE: f32 = 22.0
+const T_BODY: f32 = 15.0
+const T_SMALL: f32 = 13.0
+const SWATCHES: [u32; 6] = [0x69F0B7,0x3EA5FF,0xA66FFF,0xFF5490,0xFFB533,0xFFFFFF]
+
+@derive(Copy, Eq)
+struct Palette {
+    light: bool = false
+    page: u32 = 0x0D1016
+    panel: u32 = 0x151A23
+    raised: u32 = 0x1D2531
+    hover: u32 = 0x232D3C
+    line: u32 = 0x2D3A4B
+    track: u32 = 0x344153
+    text: u32 = 0xEEF4FA
+    muted: u32 = 0x9BAAB9
+    accent: u32 = 0x69F0B7
+    accent_ink: u32 = 0x0B2D23
+    blue: u32 = 0x78B7FF
+    amber: u32 = 0xF4C86A
+    red: u32 = 0xFF8C8C
+}
+fn dark() -> Palette { Palette {} }
+fn light() -> Palette {
+    Palette { light: true, page: 0xF2F5F8, panel: 0xFFFFFF, raised: 0xE8EEF4, hover: 0xDFE8F0,
+        line: 0xCCD8E3, track: 0xD3DEE8, text: 0x15202C, muted: 0x56687A, accent: 0x167A59,
+        accent_ink: 0xFFFFFF, blue: 0x2B67B0, amber: 0x8A5B00, red: 0xA93535 }
+}
+fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+fn Palette.palette(p: Palette) -> ui.tokens.Theme { if p.light { .Light } else { .Dark } }
+fn palette_from(text: str) -> Palette {
+    let is_light: Option<bool> = .None
+    let bg: Option<u32> = .None
+    for line in text.lines() {
+        let at = line.find("=") ?? continue
+        let key = line[0..at].trim()
+        let value = line[at + 1..line.len()].trim().replace("\"","").replace("'","").replace("#","")
+        if key == "mode" && (value == "dark" || value == "light") { is_light = .Some(value == "light") }
+        if key == "background" && value.len() == 6 && hex_value(value) is .Some(rgb) { bg = .Some(rgb.to_u32()) }
+    }
+    let p = if is_light ?? (ui.tokens.relative_luminance(bg ?? 0) > 0.18) { light() } else { dark() }
+    let fallback = p
+    for line in text.lines() {
+        let at = line.find("=") ?? continue
+        let key = line[0..at].trim()
+        let value = line[at + 1..line.len()].trim().replace("\"","").replace("'","").replace("#","")
+        if value.len() != 6 { continue }
+        let rgb = (hex_value(value) ?? continue).to_u32()
+        match key {
+            "background" => p.page = rgb
+            "lighter_background" | "panel" => p.panel = rgb
+            "foreground" | "color7" => p.text = rgb
+            "accent" | "color2" => p.accent = rgb
+            "red" | "color1" => p.red = rgb
+            "yellow" | "color3" => p.amber = rgb
+            "blue" | "color4" => p.blue = rgb
+            "muted" | "color8" => p.muted = rgb
+            _ => {}
+        }
+    }
+    for surface in [p.page,p.panel,p.raised] {
+        if ui.tokens.contrast_ratio(p.text,surface) < 4.5 { return fallback }
+        if ui.tokens.contrast_ratio(p.muted,surface) < 4.5 { p.muted = fallback.muted }
+        if ui.tokens.contrast_ratio(p.accent,surface) < 4.5 { p.accent = fallback.accent }
+        if ui.tokens.contrast_ratio(p.red,surface) < 4.5 { p.red = fallback.red }
+        if ui.tokens.contrast_ratio(p.amber,surface) < 4.5 { p.amber = fallback.amber }
+        if ui.tokens.contrast_ratio(p.blue,surface) < 4.5 { p.blue = fallback.blue }
+    }
+    if ui.tokens.contrast_ratio(p.accent,p.accent_ink) < 4.5 { p.accent = fallback.accent }
+    for surface in [p.page,p.panel,p.raised] {
+        for fg in [p.muted,p.accent,p.red,p.amber,p.blue] {
+            if ui.tokens.contrast_ratio(fg,surface) < 4.5 { return fallback }
+        }
+    }
+    p
+}
+fn system_theme(force_sync: bool) -> Palette needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? return dark()
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? "$home/.local/state"
+    let overrides: Option<str> = try std.sys.Fs.read_text("$config/naga-control/theme.toml")
+    let sync = overrides is .None || force_sync
+    let custom = overrides ?? ""
+    for line in custom.lines() {
+        if line.replace(" ","") == "follow_omarchy=true" { sync = true }
+    }
+    if !sync { return palette_from(custom) }
+    let text = std.sys.Fs.read_text("$state/omarchy/current/theme/colors.toml") ??
+        (std.sys.Fs.read_text("$config/omarchy/current/theme/colors.toml") ?? "")
+    palette_from("$text\n$custom")
+}

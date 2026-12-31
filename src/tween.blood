@@ -1,0 +1,33 @@
+namespace naga
+
+const FRAME_NS: u64 = 8_333_333
+const FILL: motion.Spring = motion.Spring { duration: 0.32, bounce: 0.0 }
+
+// Battery, five DPI stages and the sleep timer. Retargeting preserves velocity.
+struct Motion {
+    levels: [motion.Value; 7] = [motion.rest(0.0); 7]
+    now: u64 = 0
+}
+fn Motion.target(mut m: Motion, i: u64, v: f32) {
+    if v != m.levels[i].to { motion.retarget(mut m.levels[i],v) }
+}
+fn Motion.settle(mut m: Motion) {
+    for i in 0..7 { m.levels[i] = motion.rest(m.levels[i].to) }
+}
+@budget(max_heap_allocs: 0)
+fn Motion.advance(mut m: Motion, now: u64) -> bool {
+    let dt = (now - m.now).to_f32() / 1_000_000_000.0
+    m.now = now
+    let changed = false
+    for i in 0..7 {
+        if !motion.moving(m.levels[i]) { continue }
+        let _ = motion.advance(mut m.levels[i],FILL,dt,0.0001)
+        changed = true
+    }
+    changed
+}
+fn Motion.at(m: Motion, i: u64) -> f32 { std.num.clamp(m.levels[i].x,0.0,1.0) }
+fn Motion.active(m: Motion) -> bool {
+    for v in m.levels { if motion.moving(v) { return true } }
+    false
+}

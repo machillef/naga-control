@@ -1,0 +1,240 @@
+namespace naga
+
+fn execute(job: Job, demo: bool, mut sim: Link) -> Report needs { Wire, std.sys.Process } {
+    let now = std.sys.Clock.now()
+    let r = Report { job }
+    if demo {
+        sim.steps = []
+        r.result = sim.process(job, mut r.verified)
+        r.steps = sim.steps.clone()
+    } else if job.edit is .Refresh {
+        match radio(job, mut r) {
+            .Ok(m) => r.result = .Ok(m)
+            .Err(hid) => {
+                let ble = bluetooth(job, mut r)
+                r.result = match ble {
+                    .Ok(m) => .Ok(m)
+                    .Err(e) => .Err("$hid. $e.")
+                }
+            }
+        }
+    } else if job.base.mode is .Bluetooth {
+        r.result = bluetooth(job, mut r)
+    } else {
+        r.result = radio(job, mut r)
+    }
+    r.ms = (std.sys.Clock.now() - now) / 1_000_000
+    move r
+}
+fn trace(r: Report) -> str {
+    let out = match r.result {
+        .Ok(m) => "${mode_name(m.mode)}   ${m.battery}% battery   ${m.table.count()} stages   ${m.minutes} min"
+        .Err(e) => e.clone()
+    }
+    out.push("\n${r.ms} ms total\n")
+    for s in r.steps { out.push("${s.label}: ${s.ms} ms\n") }
+    move out
+}
+fn mode_name(mode: Mode) -> str { match mode { .Radio => "2.4 GHz", .Bluetooth => "Bluetooth", .Demo => "Demo" } }
+layer Desktop = { Wire, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, ui.WindowHost, std.tasks.Tasks }
+
+fn worker(jobs: std.sync.Receiver<Job>, move results: std.sync.Sink<Report>, demo: bool) needs { Wire, std.sys.Process } {
+    defer std.sync.Sink.release(move results)
+    let sim = Link { mode: .Demo, address: 1 }
+    loop {
+        let j = jobs.recv() ?? break
+        if results.send(execute(j,demo,mut sim)) is .Err(_) { break }
+    }
+}
+fn photos(mut a: App, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    let exe = std.os.argv0_bytes() ?? return
+    let dir = std.path.parent(exe.to_str() ?? "") ?? "."
+    for i in 0..2 {
+        let file = if i == 0 { "mouse-top.png" } else { "mouse-plates.png" }
+        let raw = std.sys.Fs.read("$dir/assets/$file") ?? (std.sys.Fs.read("assets/$file") ?? continue)
+        let pic = image.png_decode(raw.view_of(),image.Caps { max_pixels: 1200000 },.Libpng) ?? continue
+        a.photos[i] = sh.upload_image(pic.pixels.view_of(),pic.w.to_u64(),pic.h.to_u64())
+    }
+}
+fn window(mut a: App, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Report>, check_live: bool) -> u8 needs { Desktop } {
+    let r = ui.app.Runner.open<ui.app.Main,Msg>()
+    defer r.close()
+    r.set_quit_policy(.Ask)
+    r.font(FACE_TEXT,"Inter",0)
+    r.font(FACE_STRONG,"Inter",2)
+    let zoom = a.zoom
+    let loaded = false
+    let next = 0u64
+    let theme_at = 0u64
+    let first = std.sys.Clock.now()
+    let last = 0u64
+    let frames = 0u64
+    let idle = 0u64
+    let samples: Vec<u64> = []
+    a.queue(.Refresh)
+    r.set_idle_wait_ms(1)
+    while r.next(mut a,
+        { s,mut sh =>
+            sh.window_with(ui.app.MAIN,if s.demo { "Naga Control · Demo" } else { "Naga Control" },
+                ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: 1180.0,h: 780.0 }, min: .Some(ui.Size { w: 620.0,h: 480.0 }), close: .Ask },
+                    theme: s.p.palette(), motion: if s.reduced { .Reduced } else { .Full }, capacity: 512 })
+            sh.on_close(.Close)
+            sh.on_quit(.Close)
+        },
+        { _,s,mut v => draw(s,mut v) },
+        { mut s,move m,mut _cmd => s.messages.push(move m) }
+    ) {
+        if r.has_open_error(ui.app.MAIN) {
+            std.sys.Stdio.eprintln("Cannot open the desktop window. Check the display and graphics driver.")
+            return 2
+        }
+        let now = std.sys.Clock.now()
+        if check_live {
+            if now - first > 15_000_000_000 { return 2 }
+            let n = 0u64
+            let _ = r.with_window(ui.app.MAIN) { mut sh => n = sh.core.presented }
+            if a.online && a.anim.active() && n != frames {
+                if last != 0 { samples.push((now - last) / 1000) }
+                last = now
+            }
+            if a.online && !a.anim.active() && now - first > 2_000_000_000 {
+                if idle == 0 { idle = now }
+                else if frames != n {
+                    std.sys.Stdio.eprintln("Idle interrupted after ${(now - idle)/1000000} ms, frames $frames to $n; busy=${a.busy}, messages=${a.messages.len()}")
+                    idle = now
+                }
+                if now - idle >= 5_000_000_000 {
+                    let count = samples.len()
+                    if count < 2 || a.table.count() != 5 || a.mouse.mode != .Demo { return 1 }
+                    std.slice.sort_u64(mut samples.view_of_mut())
+                    std.sys.Stdio.eprintln("Demo worker ok, idle presents: 0; host intervals (us): n=$count p50=${samples[count/2]} p95=${samples[count*95/100]} p99=${samples[count*99/100]} max=${samples[count-1]}")
+                    return 0
+                }
+            }
+            frames = n
+        }
+        let changed = a.anim.advance(now)
+        if !loaded {
+            loaded = r.with_window(ui.app.MAIN) { mut sh => photos(mut a,mut sh) }
+            changed = true
+        }
+        if a.messages.len() > 0 {
+            let pending = std.mem.replace(mut a.messages,[])
+            for m in pending { a.change(m.clone()) }
+            changed = true
+        }
+        if results.try_recv() is .Ok(report) {
+            a.accept(move report)
+            changed = true
+            next = now + (if a.online { 60_000_000_000 } else { 10_000_000_000 })
+        }
+        if a.exit_ready() { return 0 }
+        if !a.closing && !a.confirm_refresh && !a.busy && !a.conflict && now >= next && (!a.online || !a.dirty()) {
+            a.preserve = true
+            a.queue(.Refresh)
+        }
+        if a.queued is .Some(j) {
+            if jobs.send(j) is .Err(_) { return 2 }
+            a.queued = .None
+            changed = true
+        }
+        if a.copy || zoom != a.zoom {
+            let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                if a.copy { let _ = sh.clipboard_write(a.log) }
+                if zoom != a.zoom { let _ = sh.set_ui_scale(a.zoom.to_u64()) }
+            }
+            zoom = a.zoom
+            a.copy = false
+        }
+        if a.follow && now >= theme_at {
+            let p = system_theme(a.force_sync)
+            if p != a.p { a.p = p; changed = true }
+            theme_at = now + 2_000_000_000
+        }
+        if changed { r.invalidate_all() }
+        r.set_idle_wait_ms(if a.anim.active() { 8 } else if a.busy { 20 } else { 500 })
+    }
+    if loaded { 0 } else { 2 }
+}
+fn start(args: Vec<str>) -> u8 needs { Desktop } {
+    let a = App {}
+    let follow: Option<bool> = .None
+    let record = false
+    let inspect = false
+    let path = ""
+    let motion = false
+    let check_live = false
+    let w = 1180u64
+    let h = 780u64
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        match arg {
+            "--help" | "-h" => {
+                std.sys.Stdio.eprintln("naga-control [--demo] [--trace | --inspect | --motion-trace | --headless-render DIR] [--width W --height H] [--light] [--reduced-motion] [--[no-]omarchy-theme]")
+                return 0
+            }
+            "--demo" => a.demo = true
+            "--trace" => record = true
+            "--inspect" => inspect = true
+            "--motion-trace" => motion = true
+            "--live-check" => { check_live = true; a.demo = true }
+            "--reduced-motion" => a.reduced = true
+            "--light" => { a.p = light(); follow = .Some(false) }
+            "--omarchy-theme" => follow = .Some(true)
+            "--no-omarchy-theme" => follow = .Some(false)
+            "--width" | "--height" | "--headless-render" => {
+                if i >= args.len() || args[i] == "" || args[i].starts_with("--") { return 2 }
+                if arg == "--headless-render" { path = args[i].clone() }
+                else if arg == "--width" { w = args[i].parse_u64() ?? return 2 }
+                else { h = args[i].parse_u64() ?? return 2 }
+                i += 1
+            }
+            _ => { std.sys.Stdio.eprintln("Unknown option: $arg"); return 2 }
+        }
+    }
+    if w < 410 || w > 4096 || h < 320 || h > 2400 { return 2 }
+    if inspect || path != "" || motion { a.demo = true }
+    if record {
+        let sim = Link { mode: .Demo, address: 1 }
+        let r = execute(Job {},a.demo,mut sim)
+        let log = trace(r)
+        std.sys.Stdio.eprintln(log)
+        let bytes = std.bytes.of_str(log)
+        let saved: Option<()> = try std.sys.Fs.write_atomic("naga-trace.txt",bytes.view_of())
+        if saved is .None { return 2 }
+        return if r.result is .Ok(_) { 0 } else { 1 }
+    }
+    a.follow = follow ?? (!a.demo && std.os.target() == .Linux)
+    a.force_sync = follow is .Some(true)
+    if a.follow { a.p = system_theme(a.force_sync) }
+    if motion { return motion_trace() }
+    if inspect || path != "" { return render(mut a,path,w.to_f32(),h.to_f32()) }
+    if !a.demo && std.os.target() == .Linux {
+        let cmd = std.sys.command("gsettings")
+        cmd.args = ["get","org.gnome.desktop.interface","enable-animations"]
+        cmd.timeout_ns = 500_000_000
+        let pref: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        if pref is .Some(o) && o.stdout.trim() == "false" { a.reduced = true }
+    }
+    let jobs = std.sync.Channel.new<Job>(1)
+    defer std.sync.Channel.release(move jobs)
+    let results = std.sync.Channel.new<Report>(1)
+    defer std.sync.Channel.release(move results)
+    let demo = a.demo
+    jobs.with_receiver(|rx: std.sync.Receiver<Job>| -> u8 {
+        scope {
+            let task = fork { worker(rx,results.sink(),demo) }
+            let code = window(mut a,jobs,results,check_live)
+            jobs.close()
+            std.tasks.Task.join_ok(move task)
+            code
+        }
+    })
+}
+pub fn main() -> u8 {
+    provide { Hid, Bluetooth, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks } {
+        start(std.os.args())
+    }
+}

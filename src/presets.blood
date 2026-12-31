@@ -1,0 +1,31 @@
+namespace naga
+
+fn preset_dir() -> str needs { std.sys.Env } {
+    if std.os.target() == .Windows { return std.sys.Env.var("LOCALAPPDATA") ?? "" }
+    let dir = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if dir.starts_with("/") { return dir }
+    let home = std.sys.Env.var("HOME") ?? return ""
+    "$home/.local/share"
+}
+fn preset_path(dir: str, id: u64, zone: u64) -> str {
+    if dir == "" { return "" }
+    let name = ""
+    for i in 0..16 {
+        let x = (id >> (60 - i * 4)) & 15
+        if i >= 4 || x != 0 || name != "" { name.push("0123456789ABCDEF"[x..x + 1]) }
+    }
+    "$dir/NagaControl/$name-$zone.rgb"
+}
+fn Pending.store(s: Pending) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let dir = preset_dir()
+    if dir == "" { return false }
+    let made: Option<()> = try std.sys.Fs.make_dir_all("$dir/NagaControl")
+    if made is .None { return false }
+    let ok: Option<()> = try std.sys.Fs.write_atomic(preset_path(dir,s.id,s.zone),s.light.preset())
+    ok is .Some(_)
+}
+fn App.retry_saves(mut a: App) needs { std.sys.Fs, std.sys.Env } {
+    let left: Vec<Pending> = []
+    for s in a.pending { if !s.store() { left.push(s) } }
+    a.pending = move left
+}

@@ -1,0 +1,143 @@
+namespace naga
+
+// HIDAPI's public 64-bit hid_device_info prefix, through next.
+@repr(C)
+struct Info {
+    path: u64 = 0, vendor: u16 = 0, product: u16 = 0, serial: u64 = 0
+    release: u16 = 0, maker: u64 = 0, name: u64 = 0, page: u16 = 0
+    usage: u16 = 0, iface: i32 = 0, next: u64 = 0
+}
+shareable extern service Hid {
+    fn enumerate(v: u16, p: u16) -> u64 = "hid_enumerate"
+    fn info(mut dst: Info, src: u64, len: u64) -> u64 = "memcpy"
+    fn free(list: u64) = "hid_free_enumeration"
+    fn open(path: u64) -> u64 = "hid_open_path"
+    fn close(device: u64) = "hid_close"
+    fn send(device: u64, bytes: [u8]) -> i32 = "hid_send_feature_report"
+    fn get(device: u64, mut bytes: [u8]) -> i32 = "hid_get_feature_report"
+}
+
+fn receiver() -> Result<u64, str> needs { Hid } {
+    let head = Hid.enumerate(0x1532, 0x00e8)
+    if head == 0 { return .Err("Receiver not found") }
+    defer Hid.free(head)
+    let path = 0u64
+    let it = head
+    while it != 0 {
+        let info = Info {}
+        let _ = Hid.info(mut info, it, 64)
+        if info.vendor == 0x1532 && info.product == 0x00e8 && info.iface == 3 {
+            if path != 0 { return .Err("Connect only one receiver") }
+            path = info.path
+        }
+        it = info.next
+    }
+    if path == 0 { return .Err("Receiver interface 3 missing") }
+    let h = Hid.open(path)
+    if h == 0 { return .Err("Check HID permissions") }
+    .Ok(h)
+}
+
+fn checksum(p: [u8; 91]) -> u8 {
+    let c = 0u8
+    for i in 3..89 { c = c ^ p[i] }
+    c
+}
+fn packet(cls: u8, id: u8, size: u8, args: [u8]) -> [u8; 91] {
+    let p = [0u8; 91]
+    p[2] = 31
+    p[6] = size
+    p[7] = cls
+    p[8] = id
+    for i in 0..args.len { p[9 + i] = args[i] }
+    p[89] = checksum(p)
+    p
+}
+fn valid_reply(p: [u8; 91], r: [u8; 91]) -> bool {
+    r[2] == p[2] && r[6] == p[6] && r[7] == p[7] && r[8] == p[8] && checksum(r) == r[89]
+}
+fn report(h: u64, cls: u8, id: u8, size: u8, args: [u8]) -> Result<Vec<u8>, str> needs { Hid, std.sys.Clock } {
+    let p = packet(cls, id, size, args)
+    if Hid.send(h, p) != 91 { return .Err("Receiver request failed") }
+    for _ in 0..8 {
+        std.sys.Clock.sleep(std.time.nanos(20_000_000))
+        let r = [0u8; 91]
+        if Hid.get(h, mut r) != 91 || !valid_reply(p, r) { return .Err("Invalid receiver reply") }
+        if r[1] == 1 { continue }
+        if r[1] != 2 { return .Err("Receiver status ${r[1]}. Wake the mouse.") }
+        return .Ok(std.slice.to_vec(r[9..9 + size.to_u64()]))
+    }
+    .Err("Receiver busy")
+}
+fn receiver_id(serial: [u8]) -> Result<u64, str> {
+    if serial.len != 22 { return .Err("Missing serial") }
+    let x = serial[0]
+    if !((x >= 48 && x <= 57) || (x >= 65 && x <= 90) || (x >= 97 && x <= 122)) {
+        return .Err("No mouse on the receiver")
+    }
+    // Match the previous 64-bit Vec<u8> Hash input so existing preset paths survive.
+    let data = [0u8; 30]
+    data[0] = 22
+    for i in 0..22 { data[8 + i] = serial[i] }
+    .Ok(std.crypto.siphash13(0, 0, data) | 0x8000000000000000)
+}
+fn swap_axes(mut t: [u8]) -> bool {
+    if t.len != 37 || t[1] < 1 || t[1] > 5 { return false }
+    let count = t[1].to_u64()
+    for i in 0..count {
+        let j = 3 + 7 * i
+        std.slice.swap(mut t, j, j + 1)
+        std.slice.swap(mut t, j + 2, j + 3)
+    }
+    true
+}
+
+fn usb(h: u64, k: [u8; 4], body: [u8]) -> Result<Vec<u8>, str> needs { Hid, std.sys.Clock } {
+    match (k[0], k[1]) {
+        (5,129) => {
+            let b = report(h, 7, 128, 2, [])?
+            .Ok([b[1]])
+        }
+        (5,132) => {
+            let b = report(h, 7, 131, 2, [])?
+            .Ok([b[1], b[0]])
+        }
+        (5,4) => report(h, 7, 3, 2, [body[1], body[0]])
+        (11,132) => {
+            let b = report(h, 4, 134, 38, [1])?
+            if b[0] != 1 || !swap_axes(mut b[1..38]) { return .Err("Invalid receiver DPI layer") }
+            .Ok(std.slice.to_vec(b[1..38]))
+        }
+        (11,4) => {
+            let t = parse_table(body[0..37])?
+            let b = [0u8; 38]
+            b[0] = 1
+            for i in 0..37 { b[1 + i] = body[i] }
+            if !swap_axes(mut b[1..38]) { return .Err("Invalid stages") }
+            let _ = report(h, 4, 6, 38, b)?
+            let live = report(h, 4, 133, 7, [0])?
+            let j = 4 + 7 * t.active()
+            for i in 0..4 {
+                if live[i + 1] != b[j + i] { return .Err("Active DPI differs. Refresh first.") }
+            }
+            .Ok([])
+        }
+        (8,132) => {
+            let b = report(h, 2, 140, 10, [k[2], k[3], 0])?
+            if b[0] != k[2] || b[1] != k[3] || b[2] != 0 { return .Err("Wrong receiver button") }
+            let out: Vec<u8> = [k[3], 0]
+            for i in 3..10 { out.push(b[i]); out.push(0) }
+            .Ok(move out)
+        }
+        (8,4) => report(h, 2, 12, 10, body)
+        (16,_) => {
+            let size = if k[1] == 131 || k[1] == 3 { 12u8 } else { 3u8 }
+            let args: Vec<u8> = [k[2], k[3]]
+            for x in body { args.push(x) }
+            let b = report(h, 15, k[1] - 1, size, args.view_of())?
+            if body.len == 0 && (b[0] != k[2] || b[1] != k[3]) { return .Err("Wrong receiver LED") }
+            .Ok(std.slice.to_vec(b[2..b.len()]))
+        }
+        _ => .Err("Unsupported receiver command")
+    }
+}
