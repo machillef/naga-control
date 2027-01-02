@@ -147,7 +147,7 @@ fn App.change(mut a: App, move m: Msg) needs { std.sys.Fs, std.sys.Env } {
     }
     if m is .Tab(t) { a.tab = t; return }
     if m is .Theme { a.follow = false; a.p = if a.p.light { dark() } else { light() }; return }
-    if m is .Zoom(d) { a.zoom = if d == 0 { 1000 } else { std.num.clamp(a.zoom + d, 800, 1500) }; return }
+    if m is .Zoom(d) { a.zoom = if d == 0 { 1000 } else { std.num.clamp(a.zoom + d, 800, ui.UI_SCALE_MAX_MILLI.to_i64()) }; return }
     if m is .Copy { a.copy = true; return }
     if a.busy { return }
     if m is .Save { a.retry_saves(); return }

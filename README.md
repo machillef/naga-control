@@ -63,7 +63,7 @@ Run one instance at a time and close other mouse configuration tools first. The 
 - **Buttons:** Remap the top buttons (Front, Rear, Wheel), 2-side, 12-side, and 6-side plates to mouse actions (Back, Forward, DPI up, DPI down, Middle click) or keyboard shortcuts (`A–Z`, `0–9`, common navigation/punctuation keys, `F1–F12`, with `Ctrl`, `Shift`, `Alt`).
   - Individual changes require **Apply mapping**. Both **Live** and **Stored** values are shown and verified before and after writing. If they differ and the live action is known, **Use live action for both** stages it for **Apply mapping**. **Undo last change** restores both previous values for the last individual remap in the session on the same mouse and slot.
 - **Performance:** Shows last-operation configuration timings in milliseconds (not pointer latency or polling rate). **Copy trace** copies the trace to the clipboard.
-- **Scaling:** Follows display scaling. Use `Ctrl`+`+` / `Ctrl`+`-` to zoom (80%–150%) and `Ctrl`+`0` to reset.
+- **Scaling:** Follows display scaling. Use `Ctrl`+`+` / `Ctrl`+`-` to zoom (80%–200%) and `Ctrl`+`0` to reset.
 
 <details>
 <summary>Where lighting presets are saved and how to retry a failed save</summary>
@@ -76,7 +76,7 @@ If another zone fails to load, the verified preset still gets saved. **Retry loc
 
 ## Build and run
 
-Requires **Blood 0.0.28** on x86-64. Keep the toolchain outside the source directory. All app logic, UI, and protocol code live in `src/*.blood`; native OS libraries provide graphics, Bluetooth, and HID access. Run from the repo root or keep `assets/` next to the binary. Pass `--demo` for an in-memory simulated mouse (skips preset files).
+Requires **Blood 0.0.29** on x86-64. Keep the toolchain outside the source directory. All app logic, UI, and protocol code live in `src/*.blood`; native OS libraries provide graphics, Bluetooth, and HID access. Run from the repo root or keep `assets/` next to the binary. Pass `--demo` for an in-memory simulated mouse (skips preset files).
 
 <details>
 <summary>Windows</summary>
@@ -98,7 +98,7 @@ blood build --frozen -o naga-control.exe
 <details>
 <summary>Linux and Omarchy</summary>
 
-Install Clang 19+, LLD, HIDAPI (`hidraw`), `libsystemd`, Vulkan, and the [Blood 0.0.28 UI Linux dependencies](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/ui) (including `wgpu-native` v29.0.1.1, FreeType, Fontconfig, HarfBuzz, XCB, xkbcommon, Wayland headers, and D-Bus). See the [CI workflow](https://github.com/machillef/naga-control/blob/main/.github/workflows/ci.yml) for the Ubuntu package list and `wgpu-native` checksum. For Bluetooth, pair and connect with BlueZ first. The UI uses Inter if installed.
+Install Clang 19+, LLD, HIDAPI (`hidraw`), `libsystemd`, Vulkan, and the [Blood 0.0.29 UI Linux dependencies](https://github.com/anomalyco/blood/tree/v0.0.29/pkg/ui) (including `wgpu-native` v29.0.1.1, FreeType, Fontconfig, HarfBuzz, XCB, xkbcommon, Wayland headers, and D-Bus). See the [CI workflow](https://github.com/machillef/naga-control/blob/main/.github/workflows/ci.yml) for the Ubuntu package list and `wgpu-native` checksum. For Bluetooth, pair and connect with BlueZ first. The UI uses Inter if installed.
 
 ```sh
 blood pkg fetch
